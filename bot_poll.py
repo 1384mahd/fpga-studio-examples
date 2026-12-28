@@ -19,7 +19,8 @@ import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parent.parent if (Path(__file__).resolve().parent.parent / "index.json").exists() else Path(__file__).resolve().parent
+
 EXAMPLES_DIR = ROOT / "examples"
 INDEX_FILE = ROOT / "index.json"
 STATE_FILE = ROOT / "state" / "offset.json"
