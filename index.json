@@ -2,18 +2,6 @@
   "version": 1,
   "examples": [
     {
-      "id": "ca6640786",
-      "filename": "cloud_ca6640786_combinational_circuit.zip",
-      "title": "Combinational circuit",
-      "summary": "Explore a three-input Boolean circuit, its schematic and truth table.",
-      "guide": "Open FPGA Sandbox and press Run. DipSwitch_1, 2 and 3 drive A, B and C. LED 0 lights when F = (~A & ~C) | (A & C) | (B & C).\n\nFor A=0, B=0, C=0 the LED is on. For A=0, B=0, C=1 it is off. Inspect Schematic and Truth Table to compare the circuit with its behavior. The LED output is active-low.",
-      "top": "custom_combinational",
-      "sha256": "a66407865648fb6c4b72464ac24d49816448949c8799d3b9e35a6293bcfcbaa9",
-      "size": 1392,
-      "updated_at": "2026-12-28T10:19:18Z",
-      "hidden": false
-    },
-    {
       "id": "c1f93bf88",
       "filename": "cloud_c1f93bf88_d_flip_flop.zip",
       "title": "D flip-flop",
