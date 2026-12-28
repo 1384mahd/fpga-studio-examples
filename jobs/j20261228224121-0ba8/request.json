@@ -11,8 +11,9 @@
   ],
   "live_view": true,
   "created_at": "2026-12-28T22:41:21Z",
-  "status": "running",
+  "status": "queued",
   "notified": false,
   "notified_start": false,
-  "started_at": "2026-12-28T22:45:50Z"
+  "_sha": "d9021dea6f51197bffa119f866e081e485f6f61f",
+  "live_url": "https://established-latina-crop-incidents.trycloudflare.com"
 }
