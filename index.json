@@ -1,4 +1,17 @@
 {
   "version": 1,
-  "examples": []
+  "examples": [
+    {
+      "id": "c559c8bef",
+      "filename": "cloud_c559c8bef_f22.zip",
+      "title": "f22",
+      "summary": "Explore a four-state Moore FSM that detects the overlapping bit pattern 101.",
+      "guide": "Open Sandbox and set Step to 1 cycle. Press PushDown1 to reset, then release it. Set DipSwitch_1 to each bit and press Step once per bit. For 1, 0, 1, LED 0 turns on after the third step. The detector allows overlaps: continuing with 0, 1 detects 101 again.\n\nLED 1 and LED 2 show the state bits (least significant first): 00 idle, 01 saw 1, 10 saw 10, 11 detected 101. The internal state is preselected in the scope. LEDs and reset are active-low. Use steps to control each input before the next clock edge.",
+      "top": "fsm_sequence",
+      "sha256": "559c8befdd52d8b65e4e314b69e31f7b5537311f68338dd758449234c3be483d",
+      "size": 1596,
+      "updated_at": "2026-12-28T11:23:41Z",
+      "hidden": false
+    }
+  ]
 }
