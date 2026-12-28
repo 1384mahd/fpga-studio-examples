@@ -24,18 +24,6 @@
       "size": 1392,
       "updated_at": "2026-12-28T11:25:57Z",
       "hidden": false
-    },
-    {
-      "id": "cc43da8d5",
-      "filename": "cloud_cc43da8d5_switch_xor_spc_center_v1_4.zip",
-      "title": "Switch XOR — SPC Center V1.4",
-      "summary": "در FPGA Sandbox دکمهٔ Run را بزنید. دو کلید متصل به sw1 و sw2 را تغییر دهید. وقتی ورودی‌ها متفاوت باشند LED روشن و وقتی برابر باشند خاموش است. LED فعال‌پایین است. مدار ترکیبی است و کلاک لازم ندارد.",
-      "guide": "",
-      "top": "switch_xor",
-      "sha256": "c43da8d568e51f9f28da7d4ca41a975c4332999f1faa1ea9e053cb8f9ec3d3a3",
-      "size": 1151,
-      "updated_at": "2026-12-28T11:40:02Z",
-      "hidden": false
     }
   ]
 }
