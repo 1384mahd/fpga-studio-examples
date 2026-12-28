@@ -1,10 +1,24 @@
 #!/usr/bin/env python3
-"""Poll Bale and/or Telegram bots for admin messages and publish example ZIPs.
+"""Poll Bale and/or Telegram bots for admin messages.
 
-Runs from GitHub Actions on a schedule. Only messages from the configured admin
-chat id are accepted. Each platform keeps its own update offset in state/, and
-both publish into the same index.json so examples appear in the app regardless
-of which messenger the admin used.
+Two independent paths, chosen by the keyboard buttons:
+
+1. "افزودن مثال جدید"  -> admin sends a project ZIP -> published into
+   index.json + examples/ (unchanged behaviour).
+2. "شبیه‌سازی و پروگرام" -> admin sends .v (and optionally .vh) + .ucf files
+   -> a job is created under jobs/<id>/request.json and queued. A laptop-side
+   agent picks jobs up, runs the interactive simulation and writes
+   results/<id>/result.json (plus optional result ZIP and live panel link).
+   This script only acts as the post office: it never touches index.json
+   for simulation jobs.
+
+Design notes (so every part can be disabled/removed independently):
+- Simulation feature lives in clearly marked "SIM" sections below.
+- State: state/sessions.json (per chat upload session, 20 min TTL).
+- Jobs:   jobs/<id>/request.json + jobs/<id>/files/*
+- Results: results/<id>/result.json (+ result.zip)
+- Nothing here is required by the examples path; deleting the SIM sections
+  and the two buttons restores the previous behaviour.
 
 Usage: bot_poll.py [bale|telegram|all]   (default: all)
 """
@@ -14,9 +28,12 @@ import hashlib
 import io
 import json
 import os
+import secrets
 import sys
+import time
 import urllib.parse
 import urllib.request
+import uuid
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -28,10 +45,38 @@ INDEX_FILE = ROOT / "index.json"
 STATE_DIR = ROOT / "state"
 MAX_ZIP_BYTES = 30 * 1024 * 1024  # Bale bot download limit is 20 MB; keep margin
 
+# ---------------------------------------------------------------------------
+# SIM: configuration
+# ---------------------------------------------------------------------------
+JOBS_DIR = ROOT / "jobs"
+RESULTS_DIR = ROOT / "results"
+SESSIONS_FILE = STATE_DIR / "sessions.json"
+SESSION_TTL = 20 * 60          # seconds a user has to finish sending files
+MAX_SIM_FILE_BYTES = 2 * 1024 * 1024
+MAX_SIM_FILES = 12
+VERILOG_EXTS = {".v", ".vh", ".sv"}
+UCF_EXTS = {".ucf"}
+LIVE_YES = "✅ بله، پنل زنده"
+LIVE_NO = "▶️ بدون پنل زنده"
+QUEUE_STATUSES = ("queued", "running")
+
 ADD_BUTTON = "➕ افزودن مثال جدید"
+SIM_BUTTON = "🧪 شبیه‌سازی و پروگرام"
 
 ADD_KEYBOARD = {
     "keyboard": [[{"text": ADD_BUTTON}]],
+    "resize_keyboard": True,
+    "is_persistent": True,
+}
+
+SIM_KEYBOARD = {
+    "keyboard": [[{"text": ADD_BUTTON}], [{"text": SIM_BUTTON}]],
+    "resize_keyboard": True,
+    "is_persistent": True,
+}
+
+LIVE_KEYBOARD = {
+    "keyboard": [[{"text": LIVE_YES}], [{"text": LIVE_NO}]],
     "resize_keyboard": True,
     "is_persistent": True,
 }
@@ -52,14 +97,45 @@ class Platform:
         with urllib.request.urlopen(req, timeout=60) as resp:
             return json.loads(resp.read().decode("utf-8"))
 
-    def send(self, chat_id: str, text: str, keyboard: bool = False):
+    def send(self, chat_id: str, text: str, keyboard: bool = False, markup: dict | None = None):
         params = {"chat_id": chat_id, "text": text[:4000]}
-        if keyboard:
-            params["reply_markup"] = json.dumps(ADD_KEYBOARD, ensure_ascii=False)
+        if markup is not None:
+            params["reply_markup"] = json.dumps(markup, ensure_ascii=False)
+        elif keyboard:
+            params["reply_markup"] = json.dumps(SIM_KEYBOARD, ensure_ascii=False)
         try:
             self.api("sendMessage", **params)
         except Exception as exc:  # noqa: BLE001
             print(f"[{self.name}] sendMessage failed: {exc}", file=sys.stderr)
+
+    def send_document(self, chat_id: str, filename: str, raw: bytes, caption: str = ""):
+        """Upload a small file (result ZIP) using multipart/form-data."""
+        boundary = "----fpga" + uuid.uuid4().hex
+        parts: list[bytes] = []
+
+        def field(name: str, value: str):
+            parts.append(f"--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n".encode())
+
+        field("chat_id", str(chat_id))
+        if caption:
+            field("caption", caption[:1000])
+        parts.append(
+            (f"--{boundary}\r\nContent-Disposition: form-data; name=\"document\"; filename=\"{filename}\"\r\n"
+             "Content-Type: application/zip\r\n\r\n").encode()
+            + raw + b"\r\n"
+        )
+        parts.append(f"--{boundary}--\r\n".encode())
+        body = b"".join(parts)
+        req = urllib.request.Request(
+            f"{self.api_base}/bot{self.token}/sendDocument",
+            data=body,
+            headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                resp.read()
+        except Exception as exc:  # noqa: BLE001
+            print(f"[{self.name}] sendDocument failed: {exc}", file=sys.stderr)
 
     def download_file(self, file_id: str) -> bytes:
         info = self.api("getFile", file_id=file_id)
@@ -109,6 +185,16 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
+def parse_iso(text: str) -> float:
+    try:
+        return datetime.fromisoformat(str(text).replace("Z", "+00:00")).timestamp()
+    except Exception:  # noqa: BLE001
+        return 0.0
+
+
+# ---------------------------------------------------------------------------
+# Examples path (unchanged)
+# ---------------------------------------------------------------------------
 def validate_zip(raw: bytes) -> tuple[dict, str, str]:
     """Return (project_json, readme_text, top_module) or raise ValueError."""
     try:
@@ -183,6 +269,332 @@ def publish(raw: bytes, caption: str):
     return entry, None
 
 
+# ---------------------------------------------------------------------------
+# SIM: sessions (per-chat upload state)
+# ---------------------------------------------------------------------------
+def load_sessions() -> dict:
+    sessions = load_json(SESSIONS_FILE, {})
+    now = time.time()
+    fresh = {k: v for k, v in sessions.items() if now - float(v.get("updated") or 0) < SESSION_TTL}
+    if fresh != sessions:
+        save_json(SESSIONS_FILE, fresh)
+    return fresh
+
+
+def save_sessions(sessions: dict):
+    save_json(SESSIONS_FILE, sessions)
+
+
+def session_for(chat_id: str) -> dict | None:
+    return load_sessions().get(chat_id)
+
+
+def set_session(chat_id: str, data: dict | None):
+    sessions = load_sessions()
+    if data is None:
+        sessions.pop(chat_id, None)
+    else:
+        data["updated"] = time.time()
+        sessions[chat_id] = data
+    save_sessions(sessions)
+
+
+def new_job_id() -> str:
+    return "j" + datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S") + "-" + secrets.token_hex(2)
+
+
+# ---------------------------------------------------------------------------
+# SIM: jobs & queue
+# ---------------------------------------------------------------------------
+def job_dir(job_id: str) -> Path:
+    return JOBS_DIR / job_id
+
+
+def load_jobs() -> list[dict]:
+    jobs = []
+    if JOBS_DIR.is_dir():
+        for path in sorted(JOBS_DIR.glob("*/request.json")):
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except Exception:  # noqa: BLE001
+                continue
+            data["_path"] = str(path)
+            jobs.append(data)
+    jobs.sort(key=lambda j: (parse_iso(j.get("created_at", "")), j.get("id", "")))
+    return jobs
+
+
+def save_job(job: dict):
+    job = {k: v for k, v in job.items() if not k.startswith("_")}
+    save_json(job_dir(job["id"]) / "request.json", job)
+
+
+def active_job_for(chat_id: str) -> dict | None:
+    for job in load_jobs():
+        if str(job.get("chat_id")) == str(chat_id) and job.get("status") in QUEUE_STATUSES:
+            return job
+    return None
+
+
+def queue_position(job_id: str) -> tuple[int, int]:
+    """Return (position, total) among queued/running jobs, 1-based."""
+    waiting = [j for j in load_jobs() if j.get("status") in QUEUE_STATUSES]
+    ids = [j["id"] for j in waiting]
+    if job_id not in ids:
+        return 0, len(waiting)
+    return ids.index(job_id) + 1, len(waiting)
+
+
+def create_job(bot: Platform, chat_id: str, sender_id: str, files: list[str], live_view: bool) -> dict:
+    job_id = new_job_id()
+    job = {
+        "id": job_id,
+        "platform": bot.name,
+        "chat_id": chat_id,
+        "sender_id": sender_id,
+        "title": "",
+        "action": "simulate",
+        "files": files,
+        "live_view": bool(live_view),
+        "created_at": now_iso(),
+        "status": "queued",
+        "notified": False,
+        "notified_start": False,
+    }
+    save_job(job)
+    return job
+
+
+def cancel_job(job: dict) -> dict:
+    job["status"] = "cancelled"
+    job["cancelled_at"] = now_iso()
+    save_job(job)
+    return job
+
+
+def job_files(job_id: str) -> list[Path]:
+    folder = job_dir(job_id) / "files"
+    return sorted(p for p in folder.iterdir() if p.is_file()) if folder.is_dir() else []
+
+
+def job_summary_line(job: dict) -> str:
+    names = ", ".join(job.get("files") or [])
+    state = {"queued": "در صف", "running": "در حال اجرا", "done": "انجام شد",
+             "error": "خطا", "cancelled": "لغو شد"}.get(job.get("status", ""), job.get("status", ""))
+    return f"{job['id']} — {state} — {names}"
+
+
+# ---------------------------------------------------------------------------
+# SIM: upload flow
+# ---------------------------------------------------------------------------
+def sim_start(bot: Platform, chat_id: str, sender_id: str):
+    existing = active_job_for(chat_id)
+    if existing:
+        pos, total = queue_position(existing["id"])
+        bot.send(chat_id, f"شما یک درخواست فعال دارید: {existing['id']}\n"
+                          f"وضعیت: {existing.get('status')} (نفر {pos} از {total})\n"
+                          "برای شروع درخواست جدید اول /cancel را بزنید.", keyboard=True)
+        return
+    set_session(chat_id, {"mode": "sim", "step": "files", "files": [], "started": time.time(),
+                          "sender_id": sender_id})
+    bot.send(chat_id, "🧪 شبیه‌سازی FPGA\n\n"
+                      "فایل‌های پروژه را یکی‌یکی بفرستید:\n"
+                      "• فایل‌های Verilog با پسوند .v (یا .vh/.sv)\n"
+                      "• فایل قیدها با پسوند .ucf\n\n"
+                      "هر دو نوع لازم است. بعد از رسیدن هر دو، می‌پرسم پنل زنده می‌خواهید یا نه.\n"
+                      "مهلت ارسال: ۲۰ دقیقه. لغو: /cancel", keyboard=True)
+
+
+def sim_receive_document(bot: Platform, chat_id: str, sender_id: str, document: dict) -> bool:
+    """Handle a document while a sim session is open. Returns True if consumed."""
+    session = session_for(chat_id)
+    if not session or session.get("mode") != "sim":
+        return False
+    name = str(document.get("file_name") or "").strip()
+    ext = Path(name).suffix.lower()
+    if ext not in VERILOG_EXTS and ext not in UCF_EXTS:
+        bot.send(chat_id, f"❌ پسوند «{ext or 'بدون پسوند'}» پشتیبانی نمی‌شود. فقط .v/.vh/.sv و .ucf.")
+        return True
+    size = int(document.get("file_size") or 0)
+    if size and size > MAX_SIM_FILE_BYTES:
+        bot.send(chat_id, "❌ حجم این فایل بیش از ۲ مگابایت است.")
+        return True
+    files = list(session.get("files") or [])
+    if len(files) >= MAX_SIM_FILES:
+        bot.send(chat_id, "❌ تعداد فایل‌ها بیش از حد مجاز است. /cancel و دوباره شروع کنید.")
+        return True
+    safe = Path(name).name
+    if safe in files:
+        bot.send(chat_id, f"فایل {safe} قبلاً فرستاده شده؛ نسخهٔ جدید جایگزین می‌شود.")
+        files.remove(safe)
+    try:
+        raw = bot.download_file(document.get("file_id"))
+    except Exception as exc:  # noqa: BLE001
+        bot.send(chat_id, f"دانلود فایل ناموفق بود: {exc}")
+        return True
+    if len(raw) > MAX_SIM_FILE_BYTES:
+        bot.send(chat_id, "❌ حجم این فایل بیش از ۲ مگابایت است.")
+        return True
+    # Files are staged in the session folder until the job is created.
+    stage = JOBS_DIR / f"draft_{slug(chat_id)}"
+    stage.mkdir(parents=True, exist_ok=True)
+    (stage / safe).write_bytes(raw)
+    files.append(safe)
+    session["files"] = files
+    have_v = any(Path(f).suffix.lower() in VERILOG_EXTS for f in files)
+    have_ucf = any(Path(f).suffix.lower() in UCF_EXTS for f in files)
+    if have_v and have_ucf:
+        session["step"] = "live"
+        set_session(chat_id, session)
+        bot.send(chat_id, "✅ فایل‌ها دریافت شد:\n" + "\n".join("• " + f for f in files) +
+                          "\n\nپنل زنده (نمایش تعاملی LED/سگمنت/سوییچ) فعال باشد؟",
+                 markup=LIVE_KEYBOARD)
+    else:
+        missing = "فایل .ucf" if have_v else "فایل .v"
+        set_session(chat_id, session)
+        bot.send(chat_id, f"دریافت شد: {safe}\nحالا {missing} را بفرستید.", keyboard=True)
+    return True
+
+
+def sim_finish(bot: Platform, chat_id: str, sender_id: str, live_view: bool):
+    session = session_for(chat_id)
+    if not session or session.get("step") != "live":
+        bot.send(chat_id, "ابتدا دکمهٔ «شبیه‌سازی و پروگرام» را بزنید.", keyboard=True)
+        return
+    files = list(session.get("files") or [])
+    existing = active_job_for(chat_id)
+    if existing:
+        bot.send(chat_id, f"شما یک درخواست فعال دارید: {existing['id']}", keyboard=True)
+        return
+    job = create_job(bot, chat_id, sender_id, files, live_view)
+    stage = JOBS_DIR / f"draft_{slug(chat_id)}"
+    target = job_dir(job["id"]) / "files"
+    target.mkdir(parents=True, exist_ok=True)
+    for name in files:
+        src = stage / name
+        if src.is_file():
+            (target / name).write_bytes(src.read_bytes())
+            src.unlink()
+    try:
+        stage.rmdir()
+    except OSError:
+        pass
+    set_session(chat_id, None)
+    pos, total = queue_position(job["id"])
+    bot.send(chat_id, f"✅ درخواست ثبت شد.\nشناسه: {job['id']}\n"
+                      f"صف: نفر {pos} از {total}\n"
+                      f"پنل زنده: {'بله' if live_view else 'خیر'}\n\n"
+                      "وقتی نوبت شما شد، همین‌جا اطلاع می‌دهم. /status برای پیگیری.",
+             keyboard=True)
+
+
+def sim_status(bot: Platform, chat_id: str, text: str):
+    parts = text.split()
+    jobs = load_jobs()
+    if len(parts) > 1:
+        target = parts[1].strip()
+        job = next((j for j in jobs if j.get("id") == target), None)
+        if not job:
+            bot.send(chat_id, f"درخواستی با شناسهٔ {target} پیدا نشد.", keyboard=True)
+            return
+    else:
+        mine = [j for j in jobs if str(j.get("chat_id")) == str(chat_id)]
+        if not mine:
+            bot.send(chat_id, "هنوز درخواست شبیه‌سازی نداده‌اید.", keyboard=True)
+            return
+        job = mine[-1]
+    pos, total = queue_position(job["id"])
+    lines = [job_summary_line(job), f"ساخته‌شده: {job.get('created_at', '')}"]
+    if job.get("status") == "queued":
+        lines.append(f"جایگاه در صف: نفر {pos} از {total}")
+    if job.get("live_url"):
+        lines.append(f"پنل زنده: {job['live_url']}")
+    result = load_json(RESULTS_DIR / job["id"] / "result.json", None)
+    if result:
+        if result.get("message"):
+            lines.append(str(result["message"])[:1500])
+        if result.get("live_url"):
+            lines.append(f"پنل زنده: {result['live_url']}")
+    bot.send(chat_id, "\n".join(lines), keyboard=True)
+
+
+def sim_jobs(bot: Platform, chat_id: str):
+    jobs = load_jobs()
+    waiting = [j for j in jobs if j.get("status") in QUEUE_STATUSES]
+    recent = [j for j in jobs if j.get("status") not in QUEUE_STATUSES][-5:]
+    lines = ["در صف / در حال اجرا:"]
+    lines += [f"{i + 1}. {job_summary_line(j)}" for i, j in enumerate(waiting)] or ["—"]
+    if recent:
+        lines.append("")
+        lines.append("اخیر:")
+        lines += [job_summary_line(j) for j in recent]
+    bot.send(chat_id, "\n".join(lines), keyboard=True)
+
+
+def sim_cancel(bot: Platform, chat_id: str):
+    session = session_for(chat_id)
+    if session and session.get("mode") == "sim":
+        stage = JOBS_DIR / f"draft_{slug(chat_id)}"
+        if stage.is_dir():
+            for p in stage.iterdir():
+                p.unlink()
+            stage.rmdir()
+        set_session(chat_id, None)
+    job = active_job_for(chat_id)
+    if job:
+        cancel_job(job)
+        bot.send(chat_id, f"درخواست {job['id']} لغو شد.", keyboard=True)
+    else:
+        bot.send(chat_id, "درخواست فعالی برای لغو نبود.", keyboard=True)
+
+
+# ---------------------------------------------------------------------------
+# SIM: result delivery (runs on every poll)
+# ---------------------------------------------------------------------------
+def deliver_results(bot: Platform):
+    """Notify about started jobs and send finished results once."""
+    for job in load_jobs():
+        job_id = job["id"]
+        if str(job.get("platform")) != bot.name:
+            continue
+        chat_id = str(job.get("chat_id") or "")
+        if not chat_id:
+            continue
+        if job.get("status") == "running" and not job.get("notified_start"):
+            pos, total = queue_position(job_id)
+            lines = [f"🚀 نوبت شماست! شبیه‌سازی {job_id} شروع شد."]
+            if job.get("live_url"):
+                lines.append(f"پنل زنده: {job['live_url']}")
+            lines.append("مهلت: ۲۰ دقیقه از شروع.")
+            bot.send(chat_id, "\n".join(lines), keyboard=True)
+            job["notified_start"] = True
+            save_job(job)
+        if job.get("notified"):
+            continue
+        result = load_json(RESULTS_DIR / job_id / "result.json", None)
+        if not result:
+            continue
+        if result.get("live_url") and not job.get("live_url"):
+            job["live_url"] = result["live_url"]
+        ok = bool(result.get("success"))
+        message = str(result.get("message") or ("شبیه‌سازی موفق" if ok else "شبیه‌سازی ناموفق"))
+        zip_rel = result.get("zip")
+        zip_path = (ROOT / zip_rel) if zip_rel else None
+        if ok and zip_path and zip_path.is_file():
+            bot.send_document(chat_id, zip_path.name, zip_path.read_bytes(),
+                              caption=f"✅ نتیجهٔ شبیه‌سازی {job_id}\n{message}"[:1000])
+        else:
+            head = "✅" if ok else "❌"
+            bot.send(chat_id, f"{head} نتیجهٔ شبیه‌سازی {job_id}\n{message}"[:4000], keyboard=True)
+        job["status"] = "done" if ok else "error"
+        job["notified"] = True
+        job["finished_at"] = result.get("finished_at") or now_iso()
+        save_job(job)
+
+
+# ---------------------------------------------------------------------------
+# Message handling
+# ---------------------------------------------------------------------------
 def handle(bot: Platform, message: dict):
     chat_id = str((message.get("chat") or {}).get("id") or "")
     sender_id = str((message.get("from") or {}).get("id") or "")
@@ -193,7 +605,26 @@ def handle(bot: Platform, message: dict):
         bot.send(chat_id, "این ربات فقط برای مدیر است.")
         return
 
+    # --- SIM commands -----------------------------------------------------
+    if text == SIM_BUTTON:
+        sim_start(bot, chat_id, sender_id)
+        return
+    if text.startswith("/cancel"):
+        sim_cancel(bot, chat_id)
+        return
+    if text.startswith("/status"):
+        sim_status(bot, chat_id, text)
+        return
+    if text.startswith("/jobs"):
+        sim_jobs(bot, chat_id)
+        return
+    if text in (LIVE_YES, LIVE_NO):
+        sim_finish(bot, chat_id, sender_id, text == LIVE_YES)
+        return
+
     if document:
+        if sim_receive_document(bot, chat_id, sender_id, document):
+            return
         file_id = document.get("file_id")
         size = int(document.get("file_size") or 0)
         if not file_id:
@@ -264,10 +695,13 @@ def handle(bot: Platform, message: dict):
         if text.startswith("/whoami"):
             bot.send(chat_id, f"chat id: {chat_id}\nuser id: {sender_id}")
             return
-        bot.send(chat_id, "ربات مثال‌های FPGA Studio\n\n"
-                          "یک فایل ZIP پروژه را بفرستید تا منتشر شود (کپشن = عنوان مثال).\n"
+        bot.send(chat_id, "ربات FPGA Studio\n\n"
+                          f"{ADD_BUTTON} — انتشار ZIP مثال در برنامه\n"
+                          f"{SIM_BUTTON} — ارسال .v و .ucf برای شبیه‌سازی زنده\n\n"
                           "/list — فهرست مثال‌ها\n/hide <id> — پنهان کردن\n/show <id> — نمایش دوباره\n"
-                          "/delete <id> — حذف کامل\n/whoami — نمایش شناسهٔ چت",
+                          "/delete <id> — حذف کامل مثال\n"
+                          "/status — وضعیت آخرین شبیه‌سازی\n/jobs — صف شبیه‌سازی\n/cancel — لغو\n"
+                          "/whoami — نمایش شناسهٔ چت",
                  keyboard=True)
         return
 
@@ -290,6 +724,10 @@ def poll(bot: Platform) -> bool:
         print(f"[{bot.name}] processed {len(updates)} update(s), new offset {offset}")
     else:
         print(f"[{bot.name}] no updates")
+    try:
+        deliver_results(bot)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[{bot.name}] deliver_results error: {exc}", file=sys.stderr)
     return True
 
 
@@ -311,3 +749,4 @@ def main(argv: list[str]) -> int:
 
 if __name__ == "__main__":
     sys.exit(main(sys.argv))
+
