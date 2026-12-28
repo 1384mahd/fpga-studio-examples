@@ -1,13 +1,1 @@
-{
-  "1225020577": {
-    "mode": "sim",
-    "step": "live",
-    "files": [
-      "led_blink_1s.v",
-      "led_blink_1s.ucf"
-    ],
-    "started": 1798497348.5616333,
-    "sender_id": "1225020577",
-    "updated": 1798497351.243955
-  }
-}
+{}
