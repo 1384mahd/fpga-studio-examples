@@ -56,6 +56,9 @@ MAX_SIM_FILE_BYTES = 2 * 1024 * 1024
 MAX_SIM_FILES = 12
 VERILOG_EXTS = {".v", ".vh", ".sv"}
 UCF_EXTS = {".ucf"}
+# SIM: Bale rejects .v/.ucf uploads, so a ZIP with the sources is accepted too.
+MAX_SIM_ZIP_BYTES = 2 * 1024 * 1024
+MAX_SIM_ZIP_ENTRIES = 20
 LIVE_YES = "✅ بله، پنل زنده"
 LIVE_NO = "▶️ بدون پنل زنده"
 QUEUE_STATUSES = ("queued", "running")
@@ -398,11 +401,50 @@ def sim_start(bot: Platform, chat_id: str, sender_id: str):
     set_session(chat_id, {"mode": "sim", "step": "files", "files": [], "started": time.time(),
                           "sender_id": sender_id})
     bot.send(chat_id, "🧪 شبیه‌سازی FPGA\n\n"
-                      "فایل‌های پروژه را یکی‌یکی بفرستید:\n"
+                      "فایل‌های پروژه را بفرستید (یکی‌یکی یا همه در یک ZIP):\n"
                       "• فایل‌های Verilog با پسوند .v (یا .vh/.sv)\n"
                       "• فایل قیدها با پسوند .ucf\n\n"
+                      "اگر بله اجازهٔ ارسال .v/.ucf را نداد، هر دو را در یک ZIP بگذارید و همان ZIP را بفرستید.\n"
                       "هر دو نوع لازم است. بعد از رسیدن هر دو، می‌پرسم پنل زنده می‌خواهید یا نه.\n"
                       "مهلت ارسال: ۲۰ دقیقه. لغو: /cancel", keyboard=True)
+
+
+def sim_extract_zip(raw: bytes) -> tuple[dict, list]:
+    """SIM: pull .v/.vh/.sv/.ucf members out of an uploaded ZIP."""
+    found = {}
+    skipped = []
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(raw))
+    except Exception:  # noqa: BLE001
+        return {}, ["فایل ZIP معتبر نیست."]
+    with zf:
+        infos = [i for i in zf.infolist() if not i.is_dir()]
+        if len(infos) > MAX_SIM_ZIP_ENTRIES:
+            return {}, [f"تعداد فایل‌های داخل ZIP بیش از {MAX_SIM_ZIP_ENTRIES} است."]
+        for info in infos:
+            name = info.filename.replace("\\", "/")
+            parts = [p for p in name.split("/") if p not in ("", ".")]
+            if not parts or ".." in parts:
+                skipped.append(name)
+                continue
+            base = parts[-1]
+            ext = Path(base).suffix.lower()
+            if ext not in VERILOG_EXTS and ext not in UCF_EXTS:
+                skipped.append(name)
+                continue
+            if info.file_size > MAX_SIM_FILE_BYTES:
+                skipped.append(name)
+                continue
+            try:
+                data = zf.read(info)
+            except Exception:  # noqa: BLE001
+                skipped.append(name)
+                continue
+            if len(data) > MAX_SIM_FILE_BYTES:
+                skipped.append(name)
+                continue
+            found[base] = data
+    return found, skipped
 
 
 def sim_receive_document(bot: Platform, chat_id: str, sender_id: str, document: dict) -> bool:
@@ -412,35 +454,57 @@ def sim_receive_document(bot: Platform, chat_id: str, sender_id: str, document: 
         return False
     name = str(document.get("file_name") or "").strip()
     ext = Path(name).suffix.lower()
-    if ext not in VERILOG_EXTS and ext not in UCF_EXTS:
-        bot.send(chat_id, f"❌ پسوند «{ext or 'بدون پسوند'}» پشتیبانی نمی‌شود. فقط .v/.vh/.sv و .ucf.")
+    is_zip = ext == ".zip"
+    if not is_zip and ext not in VERILOG_EXTS and ext not in UCF_EXTS:
+        bot.send(chat_id, f"❌ پسوند «{ext or 'بدون پسوند'}» پشتیبانی نمی‌شود. فقط .v/.vh/.sv و .ucf (یا یک ZIP شامل آن‌ها).")
         return True
+    limit = MAX_SIM_ZIP_BYTES if is_zip else MAX_SIM_FILE_BYTES
     size = int(document.get("file_size") or 0)
-    if size and size > MAX_SIM_FILE_BYTES:
+    if size and size > limit:
         bot.send(chat_id, "❌ حجم این فایل بیش از ۲ مگابایت است.")
         return True
     files = list(session.get("files") or [])
     if len(files) >= MAX_SIM_FILES:
         bot.send(chat_id, "❌ تعداد فایل‌ها بیش از حد مجاز است. /cancel و دوباره شروع کنید.")
         return True
-    safe = Path(name).name
-    if safe in files:
-        bot.send(chat_id, f"فایل {safe} قبلاً فرستاده شده؛ نسخهٔ جدید جایگزین می‌شود.")
-        files.remove(safe)
     try:
         raw = bot.download_file(document.get("file_id"))
     except Exception as exc:  # noqa: BLE001
         bot.send(chat_id, f"دانلود فایل ناموفق بود: {exc}")
         return True
-    if len(raw) > MAX_SIM_FILE_BYTES:
+    if len(raw) > limit:
         bot.send(chat_id, "❌ حجم این فایل بیش از ۲ مگابایت است.")
         return True
-    # Files are staged in the session folder until the job is created.
-    stage = JOBS_DIR / f"draft_{slug(chat_id)}"
-    stage.mkdir(parents=True, exist_ok=True)
-    (stage / safe).write_bytes(raw)
-    files.append(safe)
-    session["files"] = files
+    if is_zip:
+        extracted, skipped = sim_extract_zip(raw)
+        if not extracted:
+            detail = ("\n" + "\n".join("• " + s for s in skipped[:5])) if skipped else ""
+            bot.send(chat_id, "❌ در این ZIP فایل .v یا .ucf پیدا نشد." + detail, keyboard=True)
+            return True
+        added = []
+        for base, data in extracted.items():
+            if base in files:
+                files.remove(base)
+            (JOBS_DIR / f"draft_{slug(chat_id)}").mkdir(parents=True, exist_ok=True)
+            (JOBS_DIR / f"draft_{slug(chat_id)}" / base).write_bytes(data)
+            files.append(base)
+            added.append(base)
+            if len(files) >= MAX_SIM_FILES:
+                break
+        session["files"] = files
+        skipped_note = ("\nنادیده گرفته شد: " + "، ".join(skipped[:5])) if skipped else ""
+        bot.send(chat_id, "📦 از ZIP برداشته شد:\n" + "\n".join("• " + f for f in added) + skipped_note, keyboard=True)
+    else:
+        safe = Path(name).name
+        if safe in files:
+            bot.send(chat_id, f"فایل {safe} قبلاً فرستاده شده؛ نسخهٔ جدید جایگزین می‌شود.")
+            files.remove(safe)
+        # Files are staged in the session folder until the job is created.
+        stage = JOBS_DIR / f"draft_{slug(chat_id)}"
+        stage.mkdir(parents=True, exist_ok=True)
+        (stage / safe).write_bytes(raw)
+        files.append(safe)
+        session["files"] = files
     have_v = any(Path(f).suffix.lower() in VERILOG_EXTS for f in files)
     have_ucf = any(Path(f).suffix.lower() in UCF_EXTS for f in files)
     if have_v and have_ucf:
@@ -452,7 +516,8 @@ def sim_receive_document(bot: Platform, chat_id: str, sender_id: str, document: 
     else:
         missing = "فایل .ucf" if have_v else "فایل .v"
         set_session(chat_id, session)
-        bot.send(chat_id, f"دریافت شد: {safe}\nحالا {missing} را بفرستید.", keyboard=True)
+        got = "، ".join(added) if is_zip else safe
+        bot.send(chat_id, f"دریافت شد: {got}\nحالا {missing} را بفرستید.", keyboard=True)
     return True
 
 
@@ -749,4 +814,3 @@ def main(argv: list[str]) -> int:
 
 if __name__ == "__main__":
     sys.exit(main(sys.argv))
-
