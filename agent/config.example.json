@@ -1,0 +1,11 @@
+{
+  "owner": "1384mahd",
+  "repo": "fpga-studio-examples",
+  "branch": "main",
+  "token": "github_pat_...",
+  "app_dir": "C:/fpga-studio",
+  "poll_seconds": 30,
+  "job_timeout_seconds": 1200,
+  "step_ns": 1000.0,
+  "step_interval": 0.02
+}
