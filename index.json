@@ -24,6 +24,66 @@
       "size": 1392,
       "updated_at": "2026-12-28T10:19:18Z",
       "hidden": false
+    },
+    {
+      "id": "c1f93bf88",
+      "filename": "cloud_c1f93bf88_d_flip_flop.zip",
+      "title": "D flip-flop",
+      "summary": "Observe clocked data, enable, hold and reset.",
+      "guide": "Open FPGA Sandbox and press Run. DipSwitch_1 is D and DipSwitch_2 is enable. With enable on, LED 0 follows the sampled D input at clock edges. With enable off, change D and observe that the LED holds its previous state.\n\nPress PushDown1 to reset. The reset and LED are active-low. Compare clk, d, enable and led_n in the scopes.",
+      "top": "d_flip_flop",
+      "sha256": "1f93bf8835a7276f4f8c3080462635f23ed1b293941b6c7a27b0385e2ee013c9",
+      "size": 1294,
+      "updated_at": "2026-12-28T10:20:06Z",
+      "hidden": false
+    },
+    {
+      "id": "c2cdf6d0c",
+      "filename": "cloud_c2cdf6d0c_frequency_divider.zip",
+      "title": "Frequency divider",
+      "summary": "Compare a 50 MHz clock with its divide-by-four output.",
+      "guide": "Open FPGA Sandbox and press Run. The generated clk is 50 MHz; clk_div is 12.5 MHz with a 50% duty cycle. PushDown1 resets the divider.\n\nCompare the signals in the live scope or Logic Analyzer. Zoom in to separate fast clock edges. In Measure signals, select clk_div and wait for a complete cycle. The LED is too fast to follow visually; use the scope.",
+      "top": "frequency_divider",
+      "sha256": "2cdf6d0c3dd6a24df4edec2cd6c6c18400fbfeff87e36d7bff8da15e4453140a",
+      "size": 1505,
+      "updated_at": "2026-12-28T10:20:08Z",
+      "hidden": false
+    },
+    {
+      "id": "cc5c32b67",
+      "filename": "cloud_cc5c32b67_multiple_module_instances.zip",
+      "title": "Multiple module instances",
+      "summary": "See two independent instances of one reusable module.",
+      "guide": "Open FPGA Sandbox and press Run. DipSwitch_3 enables both instances; DipSwitch_1 and DipSwitch_2 drive them independently. With enable on, each switch controls its corresponding LED. With enable off, both LEDs are off.\n\nThe source files contain two instances of switch_cell. The internal signals left.active and right.active are preselected for the scopes. The LEDs are active-low.",
+      "top": "hierarchy_top",
+      "sha256": "c5c32b67e340e6460a8c64fac76d8d206638397e2795dfaeba6836ce38cbb55e",
+      "size": 1559,
+      "updated_at": "2026-12-28T10:20:11Z",
+      "hidden": false
+    },
+    {
+      "id": "c559c8bef",
+      "filename": "cloud_c559c8bef_fsm_sequence_detector.zip",
+      "title": "FSM sequence detector",
+      "summary": "Explore a four-state Moore FSM that detects the overlapping bit pattern 101.",
+      "guide": "Open Sandbox and set Step to 1 cycle. Press PushDown1 to reset, then release it. Set DipSwitch_1 to each bit and press Step once per bit. For 1, 0, 1, LED 0 turns on after the third step. The detector allows overlaps: continuing with 0, 1 detects 101 again.\n\nLED 1 and LED 2 show the state bits (least significant first): 00 idle, 01 saw 1, 10 saw 10, 11 detected 101. The internal state is preselected in the scope. LEDs and reset are active-low. Use steps to control each input before the next clock edge.",
+      "top": "fsm_sequence",
+      "sha256": "559c8befdd52d8b65e4e314b69e31f7b5537311f68338dd758449234c3be483d",
+      "size": 1596,
+      "updated_at": "2026-12-28T10:20:14Z",
+      "hidden": false
+    },
+    {
+      "id": "c8c9b9142",
+      "filename": "cloud_c8c9b9142_counter_and_seven_segment_display.zip",
+      "title": "Counter and seven-segment display",
+      "summary": "Run a four-bit counter on the board LEDs and display.",
+      "guide": "Open FPGA Sandbox, turn on DipSwitch_1 (enable), and press Run. The display counts from 0 to 15 and wraps to 0; LEDs 0 to 3 show the count in binary. PushDown1 resets the counter. Turn off the switch to hold the count.\n\nThe count changes every 2 ms of simulated time. The display is multiplexed; allow the simulation to run and use the board display rather than interpreting a single digit-select sample.",
+      "top": "counter4bit_7seg",
+      "sha256": "8c9b9142760e6a99978dd07ecc9290ea1fe69d68cd9429a1128f4376f3374706",
+      "size": 2916,
+      "updated_at": "2026-12-28T10:20:17Z",
+      "hidden": false
     }
   ]
 }
