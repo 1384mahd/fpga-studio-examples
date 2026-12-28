@@ -2,18 +2,6 @@
   "version": 1,
   "examples": [
     {
-      "id": "ce0995de6",
-      "filename": "cloud_ce0995de6_logic_gates.zip",
-      "title": "Logic gates",
-      "summary": "Learn AND, OR and XOR with two switches and three LEDs.",
-      "guide": "Open FPGA Sandbox and press Run. Toggle DipSwitch_1 (A) and DipSwitch_2 (B).\n\nLED 0 shows A AND B, LED 1 shows A OR B, and LED 2 shows A XOR B. For A=1 and B=0, LED 0 is off and LEDs 1 and 2 are on.\n\nOpen Schematic to see the gates and Truth Table to explore all input combinations. LED outputs are active-low.",
-      "top": "basic_gates",
-      "sha256": "e0995de67fb46a3578da25443ed0103d442acc7184cde6d95d701e4acc319acd",
-      "size": 1173,
-      "updated_at": "2026-12-28T10:12:22Z",
-      "hidden": false
-    },
-    {
       "id": "ca6640786",
       "filename": "cloud_ca6640786_combinational_circuit.zip",
       "title": "Combinational circuit",
