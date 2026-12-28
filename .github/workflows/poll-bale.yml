@@ -1,4 +1,4 @@
-name: Poll Bale bot for new examples
+name: Poll Bale and Telegram bots for new examples
 
 on:
   schedule:
@@ -26,6 +26,8 @@ jobs:
         env:
           BALE_TOKEN: ${{ secrets.BALE_TOKEN }}
           ADMIN_CHAT_ID: ${{ secrets.ADMIN_CHAT_ID }}
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_ADMIN_CHAT_ID: ${{ secrets.TELEGRAM_ADMIN_CHAT_ID }}
         run: |
           if [ -f scripts/bot_poll.py ]; then
             python scripts/bot_poll.py
@@ -41,6 +43,6 @@ jobs:
           if git diff --cached --quiet; then
             echo "nothing to commit"
           else
-            git commit -m "Publish example(s) from Bale bot [skip ci]"
+            git commit -m "Publish example(s) from bot [skip ci]"
             git push
           fi
