@@ -164,7 +164,8 @@ def handle(message: dict):
     document = message.get("document") or {}
 
     if ADMIN_CHAT_ID and chat_id != ADMIN_CHAT_ID and sender_id != ADMIN_CHAT_ID:
-        send(chat_id, f"این ربات فقط برای مدیر است. chat={chat_id} sender={sender_id}")
+        send(chat_id, "این ربات فقط برای مدیر است.")
+
 
         return
 
