@@ -3,9 +3,15 @@
   "repo": "fpga-studio-examples",
   "branch": "main",
   "token": "github_pat_...",
-  "app_dir": "C:/fpga-studio",
+  "app_dir": "C:/Users/lotus/Desktop/fpga projects/prot-hardware",
   "poll_seconds": 30,
   "job_timeout_seconds": 1200,
   "step_ns": 1000.0,
-  "step_interval": 0.02
+  "step_interval": 0.02,
+  "bot_poll": true,
+  "bale_token": "توکن بله",
+  "admin_chat_id": "1225020577",
+  "telegram_token": "توکن تلگرام",
+  "telegram_admin_chat_id": "1225020577"
+
 }
