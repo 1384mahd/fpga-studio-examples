@@ -11,6 +11,7 @@
   "bot_poll": true,
   "bale_token": "توکن بله",
   "admin_chat_id": "1225020577",
+   "telegram_poll": false,
   "telegram_token": "توکن تلگرام",
   "telegram_admin_chat_id": "1225020577"
 
