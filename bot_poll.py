@@ -62,6 +62,10 @@ MAX_SIM_ZIP_ENTRIES = 20
 LIVE_YES = "✅ بله، پنل زنده"
 LIVE_NO = "▶️ بدون پنل زنده"
 QUEUE_STATUSES = ("queued", "running")
+JOB_RETENTION_DAYS = 7
+MAX_JOBS_PER_USER_DAY = 5
+MAX_QUEUE_TOTAL = 10
+LIVE_PROBE_GRACE = 90          # seconds to wait for the agent to publish live_url
 
 ADD_BUTTON = "➕ افزودن مثال جدید"
 SIM_BUTTON = "🧪 شبیه‌سازی و پروگرام"
@@ -94,11 +98,16 @@ class Platform:
         self.file_base = file_base
         self.state_file = state_file
 
-    def api(self, method: str, **params):
+    def api(self, method: str, http_timeout: int = 60, **params):
         data = urllib.parse.urlencode(params).encode()
         req = urllib.request.Request(f"{self.api_base}/bot{self.token}/{method}", data=data)
-        with urllib.request.urlopen(req, timeout=60) as resp:
+        with urllib.request.urlopen(req, timeout=http_timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
+
+    def get_updates(self, offset: int, long_timeout: int = 0):
+        # SIM: long polling (Phase 3) - wait up to long_timeout seconds on the server.
+        return self.api("getUpdates", http_timeout=long_timeout + 15,
+                        offset=offset, timeout=long_timeout)
 
     def send(self, chat_id: str, text: str, keyboard: bool = False, markup: dict | None = None):
         params = {"chat_id": chat_id, "text": text[:4000]}
@@ -531,6 +540,15 @@ def sim_finish(bot: Platform, chat_id: str, sender_id: str, live_view: bool):
     if existing:
         bot.send(chat_id, f"شما یک درخواست فعال دارید: {existing['id']}", keyboard=True)
         return
+    if jobs_today_for(chat_id) >= MAX_JOBS_PER_USER_DAY:
+        bot.send(chat_id, f"سقف روزانهٔ شما ({MAX_JOBS_PER_USER_DAY} درخواست) پر شده. فردا دوباره تلاش کنید.",
+                 keyboard=True)
+        return
+    waiting = sum(1 for j in load_jobs() if j.get("status") in QUEUE_STATUSES)
+    if waiting >= MAX_QUEUE_TOTAL:
+        bot.send(chat_id, f"صف شبیه‌سازی پر است ({waiting} درخواست). کمی بعد دوباره تلاش کنید.",
+                 keyboard=True)
+        return
     job = create_job(bot, chat_id, sender_id, files, live_view)
     stage = JOBS_DIR / f"draft_{slug(chat_id)}"
     target = job_dir(job["id"]) / "files"
@@ -614,6 +632,54 @@ def sim_cancel(bot: Platform, chat_id: str):
 
 
 # ---------------------------------------------------------------------------
+# SIM: housekeeping (retention, quotas, stats)
+# ---------------------------------------------------------------------------
+def cleanup_old_jobs():
+    """Delete finished/cancelled jobs and their results older than N days."""
+    cutoff = time.time() - JOB_RETENTION_DAYS * 86400
+    for job in load_jobs():
+        if job.get("status") in QUEUE_STATUSES:
+            continue
+        stamp = (parse_iso(job.get("finished_at") or job.get("cancelled_at") or "")
+                 or parse_iso(job.get("created_at", "")))
+        if not stamp or stamp > cutoff:
+            continue
+        for folder in (job_dir(job["id"]), RESULTS_DIR / job["id"]):
+            if folder.is_dir():
+                for f in sorted(folder.rglob("*"), reverse=True):
+                    try:
+                        f.unlink() if f.is_file() else f.rmdir()
+                    except OSError:
+                        pass
+                try:
+                    folder.rmdir()
+                except OSError:
+                    pass
+        print(f"[sim] cleanup: removed old job {job['id']}")
+
+
+def jobs_today_for(chat_id: str) -> int:
+    day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    return sum(1 for j in load_jobs()
+               if str(j.get("chat_id")) == str(chat_id)
+               and str(j.get("created_at", "")).startswith(day))
+
+
+def sim_stats(bot: Platform, chat_id: str):
+    jobs = load_jobs()
+    counts = {}
+    for j in jobs:
+        counts[j.get("status", "?")] = counts.get(j.get("status", "?"), 0) + 1
+    lines = ["📊 آمار شبیه‌سازی",
+             f"کل: {len(jobs)}",
+             f"در صف: {counts.get('queued', 0)} — در حال اجرا: {counts.get('running', 0)}",
+             f"انجام‌شده: {counts.get('done', 0)} — خطا: {counts.get('error', 0)} — لغو: {counts.get('cancelled', 0)}",
+             f"سقف صف: {MAX_QUEUE_TOTAL} — سقف روزانهٔ هر کاربر: {MAX_JOBS_PER_USER_DAY}",
+             f"نگهداری نتایج: {JOB_RETENTION_DAYS} روز"]
+    bot.send(chat_id, "\n".join(lines), keyboard=True)
+
+
+# ---------------------------------------------------------------------------
 # SIM: result delivery (runs on every poll)
 # ---------------------------------------------------------------------------
 def deliver_results(bot: Platform):
@@ -626,10 +692,17 @@ def deliver_results(bot: Platform):
         if not chat_id:
             continue
         if job.get("status") == "running" and not job.get("notified_start"):
-            pos, total = queue_position(job_id)
+            started = parse_iso(job.get("started_at", "")) or parse_iso(job.get("created_at", ""))
+            waited = time.time() - started
+            if job.get("live_url"):
+                pass
+            elif job.get("live_view") and waited < LIVE_PROBE_GRACE:
+                continue  # wait a little for the agent to publish the live URL
             lines = [f"🚀 نوبت شماست! شبیه‌سازی {job_id} شروع شد."]
             if job.get("live_url"):
                 lines.append(f"پنل زنده: {job['live_url']}")
+            elif job.get("live_view"):
+                lines.append("پنل زنده باز نشد، جاب ادامه دارد.")
             lines.append("مهلت: ۲۰ دقیقه از شروع.")
             bot.send(chat_id, "\n".join(lines), keyboard=True)
             job["notified_start"] = True
@@ -666,9 +739,23 @@ def handle(bot: Platform, message: dict):
     text = (message.get("text") or message.get("caption") or "").strip()
     document = message.get("document") or {}
 
-    if bot.admin and chat_id != bot.admin and sender_id != bot.admin:
-        bot.send(chat_id, "این ربات فقط برای مدیر است.")
-        return
+    is_admin = (not bot.admin) or chat_id == bot.admin or sender_id == bot.admin
+    if not is_admin:
+        # SIM: non-admins may only use the simulation service.
+        if text.startswith("/start") or text.startswith("/help"):
+            bot.send(chat_id, "ربات FPGA Studio — شبیه‌سازی آنلاین\n\n"
+                              f"{SIM_BUTTON} — ارسال فایل‌های .v و .ucf (یا یک ZIP) برای شبیه‌سازی زنده\n"
+                              "/status — وضعیت آخرین شبیه‌سازی\n/jobs — صف شبیه‌سازی\n"
+                              "/cancel — لغو\n/info <id> — جزئیات یک درخواست\n"
+                              "/whoami — نمایش شناسهٔ چت",
+                     keyboard=True)
+            return
+        if document and not (session_for(chat_id) or {}).get("mode") == "sim":
+            bot.send(chat_id, f"برای ارسال پروژه اول دکمهٔ «{SIM_BUTTON}» را بزنید.", keyboard=True)
+            return
+        if text == ADD_BUTTON or text.startswith(("/list", "/delete", "/hide", "/show")):
+            bot.send(chat_id, "این بخش فقط برای مدیر است.", keyboard=True)
+            return
 
     # --- SIM commands -----------------------------------------------------
     if text == SIM_BUTTON:
@@ -680,8 +767,17 @@ def handle(bot: Platform, message: dict):
     if text.startswith("/status"):
         sim_status(bot, chat_id, text)
         return
+    if text.startswith("/info"):
+        sim_status(bot, chat_id, "/status" + text[len("/info"):])
+        return
     if text.startswith("/jobs"):
         sim_jobs(bot, chat_id)
+        return
+    if text.startswith("/stats"):
+        if not is_admin:
+            bot.send(chat_id, "این بخش فقط برای مدیر است.", keyboard=True)
+            return
+        sim_stats(bot, chat_id)
         return
     if text in (LIVE_YES, LIVE_NO):
         sim_finish(bot, chat_id, sender_id, text == LIVE_YES)
@@ -766,15 +862,16 @@ def handle(bot: Platform, message: dict):
                           "/list — فهرست مثال‌ها\n/hide <id> — پنهان کردن\n/show <id> — نمایش دوباره\n"
                           "/delete <id> — حذف کامل مثال\n"
                           "/status — وضعیت آخرین شبیه‌سازی\n/jobs — صف شبیه‌سازی\n/cancel — لغو\n"
+                          "/info <id> — جزئیات یک درخواست\n/stats — آمار\n"
                           "/whoami — نمایش شناسهٔ چت",
                  keyboard=True)
         return
 
 
-def poll(bot: Platform) -> bool:
+def poll(bot: Platform, long_timeout: int = 0) -> bool:
     state = load_json(bot.state_file, {"offset": 0})
     offset = int(state.get("offset") or 0)
-    result = bot.api("getUpdates", offset=offset, timeout=0)
+    result = bot.get_updates(offset, long_timeout)
     updates = result.get("result") or []
     for update in updates:
         message = update.get("message") or update.get("edited_message") or {}
@@ -787,8 +884,12 @@ def poll(bot: Platform) -> bool:
     if updates:
         save_json(bot.state_file, {"offset": offset})
         print(f"[{bot.name}] processed {len(updates)} update(s), new offset {offset}")
-    else:
+    elif not long_timeout:
         print(f"[{bot.name}] no updates")
+    try:
+        cleanup_old_jobs()
+    except Exception as exc:  # noqa: BLE001
+        print(f"[{bot.name}] cleanup error: {exc}", file=sys.stderr)
     try:
         deliver_results(bot)
     except Exception as exc:  # noqa: BLE001
