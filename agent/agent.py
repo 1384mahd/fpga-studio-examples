@@ -320,17 +320,19 @@ def run_job(gh: GitHub, cfg: dict, job: dict, fx) -> dict:
 _TUNNEL_PROCS: list = []
 
 
-def start_tunnel(port: int, log_lines: list[str]) -> str | None:
-    """Open a public tunnel with Serveo over SSH (port 443); return URL or None."""
-    exe = shutil.which("ssh") or shutil.which("ssh.exe")
-    if not exe:
-        log_lines.append("tunnel: ssh not found")
-        return None
-    cmd = [exe, "-p", "443", "-T",
-           "-o", "StrictHostKeyChecking=accept-new",
-           "-o", "ServerAliveInterval=30",
-           "-o", "ExitOnForwardFailure=yes",
-           "-R", f"80:localhost:{port}", "serveo.net"]
+def _probe(url: str, timeout: float = 10.0) -> bool:
+    """Return True if the public live panel answers GET /api/state with 200."""
+    try:
+        req = urllib.request.Request(url.rstrip("/") + "/api/state",
+                                     headers={"User-Agent": "fpga-sim-agent"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status == 200
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _open_tunnel(cmd: list[str], url_re: str, log_lines: list[str],
+                 deadline_s: float = 40.0) -> tuple[object | None, str | None]:
     try:
         # stdin must stay open: Serveo ends the session (and the tunnel) as soon
         # as the SSH channel sends EOF, which happens immediately with DEVNULL.
@@ -339,22 +341,67 @@ def start_tunnel(port: int, log_lines: list[str]) -> str | None:
                                 text=True, encoding="utf-8", errors="replace")
     except Exception as exc:  # noqa: BLE001
         log_lines.append(f"tunnel: {exc}")
-        return None
+        return None, None
     _TUNNEL_PROCS.append(proc)
-    deadline = time.monotonic() + 40
+    deadline = time.monotonic() + deadline_s
     url = None
     while time.monotonic() < deadline:
         line = proc.stdout.readline() if proc.stdout else ""
         if not line:
             break
         log_lines.append(line.rstrip())
-        m = re.search(r"https://[A-Za-z0-9.-]+serveousercontent\.com", line)
+        m = re.search(url_re, line)
         if m:
             url = m.group(0)
             break
     if not url:
-        log_lines.append("tunnel: no URL received from serveo")
-    return url
+        log_lines.append("tunnel: no URL received")
+        try:
+            proc.terminate()
+        except Exception:  # noqa: BLE001
+            pass
+        return proc, None
+    return proc, url
+
+
+def start_tunnel(port: int, log_lines: list[str]) -> str | None:
+    """Open a public tunnel and verify it actually serves the live panel."""
+    exe = shutil.which("ssh") or shutil.which("ssh.exe")
+    if not exe:
+        log_lines.append("tunnel: ssh not found")
+        return None
+    base = [exe, "-T", "-o", "StrictHostKeyChecking=accept-new",
+            "-o", "ServerAliveInterval=30", "-o", "ExitOnForwardFailure=yes"]
+    providers = [
+        ("serveo", base + ["-p", "443", "-R", f"80:localhost:{port}", "serveo.net"],
+         r"https://[A-Za-z0-9.-]+serveousercontent\.com"),
+        ("localhost.run", base + ["-p", "443", "-R", f"80:localhost:{port}", "nokey@localhost.run"],
+         r"https://[A-Za-z0-9.-]+lhr\.life"),
+    ]
+    for name, cmd, pattern in providers:
+        for attempt in (1, 2):
+            proc, url = _open_tunnel(cmd, pattern, log_lines)
+            if not url:
+                continue
+            # Give the tunnel a moment, then verify the panel answers.
+            ok = False
+            for _ in range(6):
+                if _probe(url):
+                    ok = True
+                    break
+                time.sleep(3)
+            if ok:
+                log_lines.append(f"tunnel: {name} OK {url}")
+                return url
+            log_lines.append(f"tunnel: {name} attempt {attempt} did not answer, retrying")
+            try:
+                proc.terminate()
+            except Exception:  # noqa: BLE001
+                pass
+            if proc in _TUNNEL_PROCS:
+                _TUNNEL_PROCS.remove(proc)
+    log_lines.append("tunnel: all providers failed")
+    return None
 
 
 def stop_tunnels() -> None:
@@ -390,6 +437,49 @@ def next_job(gh: GitHub) -> dict | None:
     return queued[0]
 
 
+def fail_stale_jobs(gh: GitHub, timeout_seconds: int) -> None:
+    """Mark jobs stuck in 'running' longer than the limit as error."""
+    cutoff = time.time() - timeout_seconds
+    for entry in gh.list_dir("jobs"):
+        if entry.get("type") != "dir":
+            continue
+        raw = gh.get_file(f"jobs/{entry['name']}/request.json")
+        if not raw:
+            continue
+        try:
+            job = json.loads(raw.decode("utf-8"))
+        except Exception:  # noqa: BLE001
+            continue
+        if job.get("status") != "running":
+            continue
+        started = job.get("started_at") or job.get("created_at") or ""
+        try:
+            ts = datetime.strptime(started, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
+        except Exception:  # noqa: BLE001
+            continue
+        if ts < cutoff:
+            msg = "مهلت ۲۰ دقیقه‌ای تمام شد یا عامل قطع شد."
+            gh.put_file(f"results/{job['id']}/result.json",
+                        json.dumps({"success": False, "message": msg, "finished_at": now_iso()},
+                                   ensure_ascii=False, indent=2).encode("utf-8"),
+                        f"Result {job['id']}")
+            update_job(gh, job, status="error", finished_at=now_iso())
+            print(f"[agent] stale job {job['id']} -> error")
+
+
+def acquire_lock() -> object | None:
+    """Single-instance guard: bind a local port for the lifetime of the process."""
+    import socket
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        sock.bind(("127.0.0.1", 47653))
+        sock.listen(1)
+        return sock
+    except OSError:
+        sock.close()
+        return None
+
+
 def update_job(gh: GitHub, job: dict, **fields):
     job = {k: v for k, v in job.items() if not k.startswith("_")}
     job.update(fields)
@@ -406,11 +496,16 @@ def main(argv=None) -> int:
     ap.add_argument("--once", action="store_true")
     args = ap.parse_args(argv)
     cfg = load_config(Path(args.config))
+    lock = acquire_lock()
+    if lock is None:
+        print("[agent] another agent instance is already running", file=sys.stderr)
+        return 1
     gh = GitHub(cfg)
     fx = load_engine(Path(cfg["app_dir"]) if cfg.get("app_dir") else None)
     print(f"[agent] polling {cfg['owner']}/{cfg['repo']} every {cfg['poll_seconds']}s")
     while True:
         try:
+            fail_stale_jobs(gh, int(cfg.get("job_timeout_seconds", 1200)))
             job = next_job(gh)
             if job:
                 print(f"[agent] job {job['id']} -> running")
