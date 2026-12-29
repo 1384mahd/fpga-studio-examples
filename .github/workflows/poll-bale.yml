@@ -1,8 +1,9 @@
-name: Poll Bale and Telegram bots for new examples
+name: Poll Bale and Telegram bots (manual backup)
+
+# Phase 3: polling now runs on the owner's laptop (agent/agent.py).
+# This workflow is kept only as a manual fallback.
 
 on:
-  schedule:
-    - cron: "*/5 * * * *"
   workflow_dispatch:
 
 permissions:
