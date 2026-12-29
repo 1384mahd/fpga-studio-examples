@@ -52,6 +52,9 @@ def load_config(path: Path) -> dict:
     cfg.setdefault("step_ns", 1000.0)
     cfg.setdefault("step_interval", 0.02)
     cfg.setdefault("bot_poll", True)
+    cfg.setdefault("bale_poll", True)
+    cfg.setdefault("telegram_poll", True)
+    cfg.setdefault("proxy", "")
     cfg.setdefault("mirror_seconds", 60)
     return cfg
 
@@ -280,8 +283,9 @@ def run_job(gh: GitHub, cfg: dict, job: dict, fx) -> dict:
         live_url = start_tunnel(port, log_lines)
         if live_url:
             job["live_url"] = live_url
-            gh.put_file(f"jobs/{job_id}/request.json",
-                        json.dumps(job, ensure_ascii=False, indent=2).encode("utf-8"),
+            raw = json.dumps(job, ensure_ascii=False, indent=2).encode("utf-8")
+            _write_local(ROOT / "jobs" / job_id / "request.json", raw)
+            gh.put_file(f"jobs/{job_id}/request.json", raw,
                         f"Simulation {job_id} started", gh.get_sha(f"jobs/{job_id}/request.json"))
         panel.run()
         log_lines.append(panel.log)
@@ -488,13 +492,23 @@ def acquire_lock() -> object | None:
         return None
 
 
+def _write_local(path: Path, data: bytes) -> None:
+    """Keep a local copy so the in-process bot poller sees the same state."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[agent] local write {path} failed: {exc}", file=sys.stderr)
+
+
 def update_job(gh: GitHub, job: dict, **fields):
     job = {k: v for k, v in job.items() if not k.startswith("_")}
     job.update(fields)
+    raw = json.dumps(job, ensure_ascii=False, indent=2).encode("utf-8")
     sha = gh.get_sha(f"jobs/{job['id']}/request.json")
-    gh.put_file(f"jobs/{job['id']}/request.json",
-                json.dumps(job, ensure_ascii=False, indent=2).encode("utf-8"),
+    gh.put_file(f"jobs/{job['id']}/request.json", raw,
                 f"Simulation {job['id']} {job.get('status')}", sha)
+    _write_local(ROOT / "jobs" / job["id"] / "request.json", raw)
     return job
 
 
@@ -549,14 +563,56 @@ def local_bot_poll(cfg: dict, long_timeout: int = 25, gh: GitHub | None = None) 
         val = str(cfg.get(key) or "").strip()
         if val:
             os.environ[env] = val
+    proxy = str(cfg.get("proxy") or "").strip()
+    if proxy:
+        os.environ["HTTPS_PROXY"] = proxy
+        os.environ["HTTP_PROXY"] = proxy
     mod = _bot_poll_module(gh)
     if mod is None:
         return
+    # Force the poller to use the same repo root as the agent (bot_poll.py may
+    # sit at the repo root without a local index.json, which would otherwise
+    # make it fall back to the parent folder).
+    mod.ROOT = ROOT
+    mod.EXAMPLES_DIR = ROOT / "examples"
+    mod.INDEX_FILE = ROOT / "index.json"
+    mod.STATE_DIR = ROOT / "state"
+    mod.JOBS_DIR = ROOT / "jobs"
+    mod.RESULTS_DIR = ROOT / "results"
+    mod.SESSIONS_FILE = mod.STATE_DIR / "sessions.json"
     for bot in mod.platforms():
+        if bot.name == "bale" and not cfg.get("bale_poll", True):
+            continue
+        if bot.name == "telegram" and not cfg.get("telegram_poll", True):
+            continue
         try:
             mod.poll(bot, long_timeout)
         except Exception as exc:  # noqa: BLE001
             print(f"[agent] bot {bot.name} poll error: {exc}", file=sys.stderr)
+
+
+def pull_sync(gh: GitHub) -> None:
+    """Download job/result JSONs that exist on GitHub but not locally."""
+    for entry in gh.list_dir("jobs"):
+        if entry.get("type") != "dir":
+            continue
+        jid = entry["name"]
+        local = ROOT / "jobs" / jid / "request.json"
+        if local.is_file():
+            continue
+        raw = gh.get_file(f"jobs/{jid}/request.json")
+        if raw:
+            _write_local(local, raw)
+    for entry in gh.list_dir("results"):
+        if entry.get("type") != "dir":
+            continue
+        jid = entry["name"]
+        local = ROOT / "results" / jid / "result.json"
+        if local.is_file():
+            continue
+        raw = gh.get_file(f"results/{jid}/result.json")
+        if raw:
+            _write_local(local, raw)
 
 
 def _local_files() -> list[Path]:
@@ -617,6 +673,10 @@ def main(argv=None) -> int:
     print(f"[agent] polling {cfg['owner']}/{cfg['repo']} every {cfg['poll_seconds']}s")
     while True:
         try:
+            pull_sync(gh)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[agent] pull error: {exc}", file=sys.stderr)
+        try:
             local_bot_poll(cfg, 0 if args.once else 25, gh)
         except Exception as exc:  # noqa: BLE001
             print(f"[agent] bot poll error: {exc}", file=sys.stderr)
@@ -629,8 +689,9 @@ def main(argv=None) -> int:
                 result = run_job(gh, cfg, job, fx)
                 result_dir = ROOT / "results" / job["id"]
                 result_dir.mkdir(parents=True, exist_ok=True)
-                gh.put_file(f"results/{job['id']}/result.json",
-                            json.dumps(result, ensure_ascii=False, indent=2).encode("utf-8"),
+                result_raw = json.dumps(result, ensure_ascii=False, indent=2).encode("utf-8")
+                _write_local(result_dir / "result.json", result_raw)
+                gh.put_file(f"results/{job['id']}/result.json", result_raw,
                             f"Result {job['id']}")
                 if result.get("zip"):
                     zp = ROOT / result["zip"]
