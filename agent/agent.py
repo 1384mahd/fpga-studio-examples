@@ -289,6 +289,7 @@ def run_job(gh: GitHub, cfg: dict, job: dict, fx) -> dict:
         return {"success": False, "message": f"خطا در شبیه‌سازی: {exc}"[:2000],
                 "live_url": live_url, "finished_at": now_iso()}
     finally:
+        stop_tunnels()
         if panel:
             panel.close()
         try:
@@ -316,30 +317,51 @@ def run_job(gh: GitHub, cfg: dict, job: dict, fx) -> dict:
             "finished_at": now_iso()}
 
 
+_TUNNEL_PROCS: list = []
+
+
 def start_tunnel(port: int, log_lines: list[str]) -> str | None:
-    """Start cloudflared quick tunnel if available; return public URL or None."""
-    exe = shutil.which("cloudflared") or shutil.which("cloudflared.exe")
+    """Open a public tunnel with Serveo over SSH (port 443); return URL or None."""
+    exe = shutil.which("ssh") or shutil.which("ssh.exe")
     if not exe:
+        log_lines.append("tunnel: ssh not found")
         return None
+    cmd = [exe, "-p", "443", "-T",
+           "-o", "StrictHostKeyChecking=accept-new",
+           "-o", "ServerAliveInterval=30",
+           "-o", "ExitOnForwardFailure=yes",
+           "-R", f"80:localhost:{port}", "serveo.net"]
     try:
-        proc = subprocess.Popen([exe, "tunnel", "--url", f"http://127.0.0.1:{port}",
-                                 "--no-autoupdate"],
+        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 text=True, encoding="utf-8", errors="replace")
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        log_lines.append(f"tunnel: {exc}")
         return None
-    deadline = time.monotonic() + 20
+    _TUNNEL_PROCS.append(proc)
+    deadline = time.monotonic() + 40
     url = None
     while time.monotonic() < deadline:
         line = proc.stdout.readline() if proc.stdout else ""
         if not line:
             break
         log_lines.append(line.rstrip())
-        m = re.search(r"https://[a-z0-9-]+\.trycloudflare\.com", line)
+        m = re.search(r"https://[A-Za-z0-9.-]+serveousercontent\.com", line)
         if m:
             url = m.group(0)
             break
+    if not url:
+        log_lines.append("tunnel: no URL received from serveo")
     return url
+
+
+def stop_tunnels() -> None:
+    while _TUNNEL_PROCS:
+        proc = _TUNNEL_PROCS.pop()
+        try:
+            proc.terminate()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 # ---------------------------------------------------------------------------
