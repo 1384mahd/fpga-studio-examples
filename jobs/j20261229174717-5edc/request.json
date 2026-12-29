@@ -1,0 +1,17 @@
+{
+  "id": "j20261229174717-5edc",
+  "platform": "bale",
+  "chat_id": "1225020577",
+  "sender_id": "1225020577",
+  "title": "",
+  "action": "simulate",
+  "files": [
+    "switch_xor.ucf",
+    "switch_xor.v"
+  ],
+  "live_view": true,
+  "created_at": "2026-12-29T17:47:17Z",
+  "status": "queued",
+  "notified": false,
+  "notified_start": false
+}
