@@ -59,8 +59,6 @@ UCF_EXTS = {".ucf"}
 # SIM: Bale rejects .v/.ucf uploads, so a ZIP with the sources is accepted too.
 MAX_SIM_ZIP_BYTES = 2 * 1024 * 1024
 MAX_SIM_ZIP_ENTRIES = 20
-LIVE_YES = "✅ بله، پنل زنده"
-LIVE_NO = "▶️ بدون پنل زنده"
 QUEUE_STATUSES = ("queued", "running")
 JOB_RETENTION_DAYS = 7
 MAX_JOBS_PER_USER_DAY = 0      # 0 = بدون سقف روزانه
@@ -81,13 +79,6 @@ SIM_KEYBOARD = {
     "resize_keyboard": True,
     "is_persistent": True,
 }
-
-LIVE_KEYBOARD = {
-    "keyboard": [[{"text": LIVE_YES}], [{"text": LIVE_NO}]],
-    "resize_keyboard": True,
-    "is_persistent": True,
-}
-
 
 class Platform:
     def __init__(self, name: str, token: str, admin: str, api_base: str, file_base: str, state_file: Path):
@@ -357,7 +348,7 @@ def queue_position(job_id: str) -> tuple[int, int]:
     return ids.index(job_id) + 1, len(waiting)
 
 
-def create_job(bot: Platform, chat_id: str, sender_id: str, files: list[str], live_view: bool) -> dict:
+def create_job(bot: Platform, chat_id: str, sender_id: str, files: list[str]) -> dict:
     job_id = new_job_id()
     job = {
         "id": job_id,
@@ -367,7 +358,7 @@ def create_job(bot: Platform, chat_id: str, sender_id: str, files: list[str], li
         "title": "",
         "action": "simulate",
         "files": files,
-        "live_view": bool(live_view),
+        "live_view": True,
         "created_at": now_iso(),
         "status": "queued",
         "notified": False,
@@ -414,7 +405,8 @@ def sim_start(bot: Platform, chat_id: str, sender_id: str):
                       "• فایل‌های Verilog با پسوند .v (یا .vh/.sv)\n"
                       "• فایل قیدها با پسوند .ucf\n\n"
                       "اگر بله اجازهٔ ارسال .v/.ucf را نداد، هر دو را در یک ZIP بگذارید و همان ZIP را بفرستید.\n"
-                      "هر دو نوع لازم است. بعد از رسیدن هر دو، می‌پرسم پنل زنده می‌خواهید یا نه.\n"
+                      "هر دو نوع لازم است. به‌محض رسیدن هر دو، درخواست ثبت می‌شود و لینک پنل زنده\n"
+                      "هنگام شروع جاب برایتان می‌آید.\n"
                       "مهلت ارسال: ۲۰ دقیقه. لغو: /cancel", keyboard=True)
 
 
@@ -519,9 +511,8 @@ def sim_receive_document(bot: Platform, chat_id: str, sender_id: str, document: 
     if have_v and have_ucf:
         session["step"] = "live"
         set_session(chat_id, session)
-        bot.send(chat_id, "✅ فایل‌ها دریافت شد:\n" + "\n".join("• " + f for f in files) +
-                          "\n\nپنل زنده (نمایش تعاملی LED/سگمنت/سوییچ) فعال باشد؟",
-                 markup=LIVE_KEYBOARD)
+        bot.send(chat_id, "✅ فایل‌ها دریافت شد:\n" + "\n".join("• " + f for f in files), keyboard=True)
+        sim_finish(bot, chat_id, sender_id)
     else:
         missing = "فایل .ucf" if have_v else "فایل .v"
         set_session(chat_id, session)
@@ -530,7 +521,7 @@ def sim_receive_document(bot: Platform, chat_id: str, sender_id: str, document: 
     return True
 
 
-def sim_finish(bot: Platform, chat_id: str, sender_id: str, live_view: bool):
+def sim_finish(bot: Platform, chat_id: str, sender_id: str):
     session = session_for(chat_id)
     if not session or session.get("step") != "live":
         bot.send(chat_id, "ابتدا دکمهٔ «شبیه‌سازی و پروگرام» را بزنید.", keyboard=True)
@@ -549,7 +540,7 @@ def sim_finish(bot: Platform, chat_id: str, sender_id: str, live_view: bool):
         bot.send(chat_id, f"صف شبیه‌سازی پر است ({waiting} درخواست). کمی بعد دوباره تلاش کنید.",
                  keyboard=True)
         return
-    job = create_job(bot, chat_id, sender_id, files, live_view)
+    job = create_job(bot, chat_id, sender_id, files)
     stage = JOBS_DIR / f"draft_{slug(chat_id)}"
     target = job_dir(job["id"]) / "files"
     target.mkdir(parents=True, exist_ok=True)
@@ -566,7 +557,7 @@ def sim_finish(bot: Platform, chat_id: str, sender_id: str, live_view: bool):
     pos, total = queue_position(job["id"])
     bot.send(chat_id, f"✅ درخواست ثبت شد.\nشناسه: {job['id']}\n"
                       f"صف: نفر {pos} از {total}\n"
-                      f"پنل زنده: {'بله' if live_view else 'خیر'}\n\n"
+                      "پنل زنده: لینک هنگام شروع جاب همین‌جا فرستاده می‌شود.\n\n"
                       "وقتی نوبت شما شد، همین‌جا اطلاع می‌دهم. /status برای پیگیری.",
              keyboard=True)
 
@@ -696,14 +687,13 @@ def deliver_results(bot: Platform):
         if job.get("status") == "running" and not job.get("notified_start"):
             started = parse_iso(job.get("started_at", "")) or parse_iso(job.get("created_at", ""))
             waited = time.time() - started
-            if job.get("live_url"):
-                pass
-            elif job.get("live_view") and waited < LIVE_PROBE_GRACE:
+            if not job.get("live_url") and waited < LIVE_PROBE_GRACE and job.get("live_url_checked") is not True:
                 continue  # wait a little for the agent to publish the live URL
             lines = [f"🚀 نوبت شماست! شبیه‌سازی {job_id} شروع شد."]
             if job.get("live_url"):
                 lines.append(f"پنل زنده: {job['live_url']}")
-            elif job.get("live_view"):
+                lines.append("این لینک تا پایان جاب فعال است؛ اگر بازش نکنید، بعد از ۹۰ ثانیه خودش تمام می‌شود.")
+            else:
                 lines.append("پنل زنده باز نشد، جاب ادامه دارد.")
             lines.append("مهلت: ۲۰ دقیقه از شروع.")
             bot.send(chat_id, "\n".join(lines), keyboard=True)
@@ -720,12 +710,14 @@ def deliver_results(bot: Platform):
         message = str(result.get("message") or ("شبیه‌سازی موفق" if ok else "شبیه‌سازی ناموفق"))
         zip_rel = result.get("zip")
         zip_path = (ROOT / zip_rel) if zip_rel else None
+        live_note = (f"\nپنل زنده (تا پایان جاب فعال بود): {job['live_url']}"
+                     if job.get("live_url") else "")
         if ok and zip_path and zip_path.is_file():
             bot.send_document(chat_id, zip_path.name, zip_path.read_bytes(),
-                              caption=f"✅ نتیجهٔ شبیه‌سازی {job_id}\n{message}"[:1000])
+                              caption=f"✅ نتیجهٔ شبیه‌سازی {job_id}\n{message}{live_note}"[:1000])
         else:
             head = "✅" if ok else "❌"
-            bot.send(chat_id, f"{head} نتیجهٔ شبیه‌سازی {job_id}\n{message}"[:4000], keyboard=True)
+            bot.send(chat_id, f"{head} نتیجهٔ شبیه‌سازی {job_id}\n{message}{live_note}"[:4000], keyboard=True)
         job["status"] = "done" if ok else "error"
         job["notified"] = True
         job["finished_at"] = result.get("finished_at") or now_iso()
@@ -780,9 +772,6 @@ def handle(bot: Platform, message: dict):
             bot.send(chat_id, "این بخش فقط برای مدیر است.", keyboard=True)
             return
         sim_stats(bot, chat_id)
-        return
-    if text in (LIVE_YES, LIVE_NO):
-        sim_finish(bot, chat_id, sender_id, text == LIVE_YES)
         return
 
     if document:
