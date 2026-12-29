@@ -390,7 +390,7 @@ def main(argv=None) -> int:
             job = next_job(gh)
             if job:
                 print(f"[agent] job {job['id']} -> running")
-                update_job(gh, job, status="running", started_at=now_iso())
+                job = update_job(gh, job, status="running", started_at=now_iso())
                 result = run_job(gh, cfg, job, fx)
                 result_dir = ROOT / "results" / job["id"]
                 result_dir.mkdir(parents=True, exist_ok=True)
@@ -400,9 +400,9 @@ def main(argv=None) -> int:
                 if result.get("zip"):
                     zp = ROOT / result["zip"]
                     gh.put_file(result["zip"], zp.read_bytes(), f"Result ZIP {job['id']}")
-                update_job(gh, job, status="done" if result.get("success") else "error",
-                           finished_at=result.get("finished_at"),
-                           live_url=result.get("live_url") or job.get("live_url"))
+                job = update_job(gh, job, status="done" if result.get("success") else "error",
+                                 finished_at=result.get("finished_at"),
+                                 live_url=result.get("live_url") or job.get("live_url"))
                 print(f"[agent] job {job['id']} -> {result.get('success')}")
         except Exception as exc:  # noqa: BLE001
             print(f"[agent] error: {exc}", file=sys.stderr)
