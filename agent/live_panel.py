@@ -122,13 +122,16 @@ setInterval(load, 120); load();
 class LivePanel:
     """Owns the HTTP server and the simulation stepping thread."""
 
-    def __init__(self, session, report, widgets, step_ns, interval=0.02, max_seconds=1200):
+    def __init__(self, session, report, widgets, step_ns, interval=0.02, max_seconds=1200,
+                 idle_grace=90):
         self.session = session
         self.report = report
         self.widgets = widgets
         self.step_ns = float(step_ns)
         self.interval = interval
         self.max_seconds = max_seconds
+        self.idle_grace = idle_grace
+        self.seen = 0
         self.values = {}
         self.log = ""
         self.time_ns = 0.0
@@ -161,6 +164,7 @@ class LivePanel:
 
             def do_GET(self):
                 if self.path.startswith("/api/state"):
+                    panel.seen += 1
                     payload = json.dumps({
                         "time_ns": panel.time_ns,
                         "values": panel.values,
@@ -212,7 +216,11 @@ class LivePanel:
         started = time.monotonic()
         try:
             while not self.stop_event.is_set():
-                if time.monotonic() - started > self.max_seconds:
+                elapsed = time.monotonic() - started
+                if elapsed > self.max_seconds:
+                    break
+                if self.seen == 0 and elapsed > self.idle_grace:
+                    self.log = (self.log + "\nپنل زنده تا ۹۰ ثانیه باز نشد؛ جاب خودکار تمام شد.")[-4000:]
                     break
                 changes, pulses = self._apply_changes()
                 try:
