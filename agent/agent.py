@@ -510,12 +510,20 @@ def _bot_poll_module(gh: GitHub | None = None):
     import importlib.util
     path = ROOT / "scripts" / "bot_poll.py"
     if not path.is_file():
+        alt = ROOT / "bot_poll.py"
+        if alt.is_file():
+            path = alt
+    if not path.is_file():
         raw = None
         if gh is not None:
-            try:
-                raw = gh.get_file("scripts/bot_poll.py")
-            except Exception as exc:  # noqa: BLE001
-                print(f"[agent] cannot download bot_poll.py: {exc}", file=sys.stderr)
+            for remote in ("scripts/bot_poll.py", "bot_poll.py"):
+                try:
+                    raw = gh.get_file(remote)
+                except Exception as exc:  # noqa: BLE001
+                    print(f"[agent] cannot download {remote}: {exc}", file=sys.stderr)
+                if raw:
+                    path = ROOT / remote
+                    break
         if raw:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(raw)
