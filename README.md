@@ -50,7 +50,53 @@
 
 برای حذف کامل این قابلیت: بخش‌های با نشان `SIM` در `scripts/bot_poll.py` و دو دکمهٔ کیبورد را بردارید؛ مسیر مثال‌ها دست‌نخورده می‌ماند.
 
+## شبیه‌سازی آنلاین (فاز ۲ — عامل روی لپ‌تاپ)
+
+عامل روی لپ‌تاپ شما (همان لپ‌تاپی که FPGA Studio و Icarus Verilog رویش نصب است) هر ۳۰ ثانیه مخزن را نگاه می‌کند؛ اگر درخواستی با `status=queued` باشد آن را برمی‌دارد، شبیه‌سازی را با موتور خود برنامه اجرا می‌کند، پنل زنده را روی `127.0.0.1` بالا می‌آورد و با یک تونل رایگان Cloudflare لینک عمومی می‌سازد. نتیجه (ZIP یا متن خطا) را در `results/<id>/` می‌نویسد و ربات آن را به کاربر می‌فرستد.
+
+فایل‌های جدید:
+
+- `agent/agent.py` — حلقهٔ اصلی عامل (فقط کتابخانهٔ استاندارد پایتون).
+- `agent/live_panel.py` — صفحهٔ وب پنل زنده (کلیدها، LEDها، سگمنت، لاگ سریال) که با `SandboxSession.advance()` گام برمی‌دارد.
+- `agent/config.example.json` — نمونهٔ تنظیمات؛ کپی کنید به `agent/config.json` و مقدارها را پر کنید.
+
+### راه‌اندازی روی لپ‌تاپ
+
+1. در GitHub یک **Fine-grained token** بسازید: فقط برای مخزن `fpga-studio-examples`، دسترسی **Contents: Read and write**. توکن را جایی امن نگه دارید (در چت نفرستید).
+2. در صفحهٔ GitHub مخزن، فایل‌های `agent/agent.py`، `agent/live_panel.py` و `agent/config.example.json` را (اگر در ZIP تحویلی هستند همان‌ها را) آپلود/جایگزین کنید. برای ساخت فایل جدید: `Add file → Create new file` و نام را با پیشوند `agent/` بنویسید.
+3. در پوشهٔ پروژه روی لپ‌تاپ، `agent/config.example.json` را کپی کنید به `agent/config.json` و پر کنید:
+   - `token` = توکن مرحلهٔ ۱
+   - `app_dir` = مسیری که `fpga_extract.py` و `tools/iverilog` در آن است (مثلاً `C:/fpga-studio`)
+4. برنامهٔ [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/) (`cloudflared`) را نصب کنید تا پنل زنده لینک عمومی بگیرد؛ اگر نصب نباشد شبیه‌سازی انجام می‌شود ولی لینک زنده ساخته نمی‌شود.
+5. در پوشهٔ پروژه اجرا کنید:
+
+```
+python agent/agent.py --once     # یک بار بررسی و اجرا (برای آزمایش)
+python agent/agent.py            # اجرای دائمی
+```
+
+### خروجی
+
+- `results/<id>/result.json` — `{success, message, live_url, zip, finished_at}`
+- `results/<id>/result.zip` — `summary.txt`، `log.txt`، `waveform.svg`، `simulation.vcd`
+- در صورت خطا فقط `result.json` با پیام فارسی خطا نوشته می‌شود و ربات همان متن را می‌فرستد.
+
+### حذف کامل فاز ۲
+
+پوشهٔ `agent/` را از مخزن حذف کنید (یا فایل‌ها را پاک کنید). ربات بدون آن هم کار می‌کند؛ فقط درخواست‌ها در صف می‌مانند. برای برگشت به حالت قبل از فاز ۱، `scripts/bot_poll.py` نسخهٔ قبلی را جایگزین کنید.
+
 ## محدودیت‌ها
 
 - تأخیر انتشار ۵ تا ۱۵ دقیقه (زمان‌بندی GitHub Actions).
 - حداکثر حجم هر ZIP: ۳۰ مگابایت (سقف دانلود ربات بله ۲۰ مگابایت است؛ عملاً زیر ۲۰ مگابایت بفرستید).
+
+## شبیه‌سازی آنلاین (فاز ۳ — polling روی لپ‌تاپ)
+
+از این پس پاسخ‌های ربات آنی است: `agent/agent.py` خودش مستقیماً `getUpdates` را با long-poll (۲۵ ثانیه) از بله/تلگرام می‌گیرد، جاب را اجرا می‌کند و نتیجه را در گیت‌هاب آینه می‌کند.
+
+- ورک‌فلو `.github/workflows/poll-bale.yml` فقط دستی (`workflow_dispatch`) است و دیگر زمان‌بندی ندارد.
+- `agent/config.json` باید توکن‌های ربات را داشته باشد: `bale_token`، `admin_chat_id`، `telegram_token`، `telegram_admin_chat_id` (اختیاری). این فایل هرگز روی گیت‌هاب آپلود نمی‌شود.
+- اجرا: دوبار کلیک روی `agent/start.bat` (پنجره باید باز بماند؛ minimize اشکالی ندارد). برای اجرای خودکار در استارتاپ، میان‌بر `start.bat` را در `shell:startup` کپی کنید.
+- فقط یک نمونهٔ عامل هم‌زمان اجرا می‌شود (قفل روی پورت محلی).
+- جاب‌های گیرکرده در `running` بیش از ۲۰ دقیقه خودکار `error` می‌شوند.
+- تونل زنده فقط وقتی اعلام می‌شود که `GET /api/state` جواب ۲۰۰ بدهد؛ در غیر این صورت Serveo دو بار و سپس `localhost.run` امتحان می‌شود.
