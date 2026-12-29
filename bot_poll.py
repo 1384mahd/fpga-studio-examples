@@ -63,7 +63,7 @@ LIVE_YES = "✅ بله، پنل زنده"
 LIVE_NO = "▶️ بدون پنل زنده"
 QUEUE_STATUSES = ("queued", "running")
 JOB_RETENTION_DAYS = 7
-MAX_JOBS_PER_USER_DAY = 5
+MAX_JOBS_PER_USER_DAY = 0      # 0 = بدون سقف روزانه
 MAX_QUEUE_TOTAL = 10
 LIVE_PROBE_GRACE = 90          # seconds to wait for the agent to publish live_url
 
@@ -540,7 +540,7 @@ def sim_finish(bot: Platform, chat_id: str, sender_id: str, live_view: bool):
     if existing:
         bot.send(chat_id, f"شما یک درخواست فعال دارید: {existing['id']}", keyboard=True)
         return
-    if jobs_today_for(chat_id) >= MAX_JOBS_PER_USER_DAY:
+    if MAX_JOBS_PER_USER_DAY and jobs_today_for(chat_id) >= MAX_JOBS_PER_USER_DAY:
         bot.send(chat_id, f"سقف روزانهٔ شما ({MAX_JOBS_PER_USER_DAY} درخواست) پر شده. فردا دوباره تلاش کنید.",
                  keyboard=True)
         return
@@ -674,7 +674,9 @@ def sim_stats(bot: Platform, chat_id: str):
              f"کل: {len(jobs)}",
              f"در صف: {counts.get('queued', 0)} — در حال اجرا: {counts.get('running', 0)}",
              f"انجام‌شده: {counts.get('done', 0)} — خطا: {counts.get('error', 0)} — لغو: {counts.get('cancelled', 0)}",
-             f"سقف صف: {MAX_QUEUE_TOTAL} — سقف روزانهٔ هر کاربر: {MAX_JOBS_PER_USER_DAY}",
+             (f"سقف صف: {MAX_QUEUE_TOTAL} — سقف روزانهٔ هر کاربر: {MAX_JOBS_PER_USER_DAY}"
+              if MAX_JOBS_PER_USER_DAY else
+              f"سقف صف: {MAX_QUEUE_TOTAL} — سقف روزانه: بدون محدودیت"),
              f"نگهداری نتایج: {JOB_RETENTION_DAYS} روز"]
     bot.send(chat_id, "\n".join(lines), keyboard=True)
 
