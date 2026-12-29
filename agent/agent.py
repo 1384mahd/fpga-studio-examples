@@ -332,7 +332,9 @@ def start_tunnel(port: int, log_lines: list[str]) -> str | None:
            "-o", "ExitOnForwardFailure=yes",
            "-R", f"80:localhost:{port}", "serveo.net"]
     try:
-        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL,
+        # stdin must stay open: Serveo ends the session (and the tunnel) as soon
+        # as the SSH channel sends EOF, which happens immediately with DEVNULL.
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 text=True, encoding="utf-8", errors="replace")
     except Exception as exc:  # noqa: BLE001
