@@ -22,6 +22,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -378,6 +379,28 @@ def _open_tunnel(cmd: list[str], url_re: str, log_lines: list[str],
     return proc, url
 
 
+def _resolve(host: str) -> str | None:
+    """Resolve a hostname, falling back to DNS-over-HTTPS when system DNS fails."""
+    try:
+        infos = socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP)
+        if infos:
+            return infos[0][4][0]
+    except Exception:  # noqa: BLE001
+        pass
+    for url in (f"https://dns.google/resolve?name={host}&type=A",
+                f"https://cloudflare-dns.com/dns-query?name={host}&type=A"):
+        try:
+            req = urllib.request.Request(url, headers={"Accept": "application/dns-json"})
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            for ans in data.get("Answer") or []:
+                if ans.get("type") == 1 and ans.get("data"):
+                    return ans["data"]
+        except Exception:  # noqa: BLE001
+            continue
+    return None
+
+
 def start_tunnel(port: int, log_lines: list[str]) -> str | None:
     """Open a public tunnel and verify it actually serves the live panel."""
     exe = shutil.which("ssh") or shutil.which("ssh.exe")
@@ -387,15 +410,32 @@ def start_tunnel(port: int, log_lines: list[str]) -> str | None:
     base = [exe, "-T", "-o", "StrictHostKeyChecking=accept-new",
             "-o", "ServerAliveInterval=30", "-o", "ExitOnForwardFailure=yes"]
     providers = [
-        ("serveo", base + ["-p", "443", "-R", f"80:localhost:{port}", "serveo.net"],
+        ("serveo", "serveo.net", None,
          r"https://[A-Za-z0-9.-]+serveousercontent\.com"),
-        ("localhost.run", base + ["-p", "443", "-R", f"80:localhost:{port}", "nokey@localhost.run"],
+        ("localhost.run", "localhost.run", "nokey@localhost.run",
          r"https://[A-Za-z0-9.-]+lhr\.life"),
     ]
-    for name, cmd, pattern in providers:
-        for attempt in (1, 2):
+    for name, host, target, pattern in providers:
+        for attempt in (1, 2, 3):
+            ip = _resolve(host)
+            if ip:
+                log_lines.append(f"tunnel: {host} -> {ip}")
+                print(f"[tunnel] {host} -> {ip}", flush=True)
+            else:
+                log_lines.append(f"tunnel: cannot resolve {host}")
+                print(f"[tunnel] cannot resolve {host}", flush=True)
+                time.sleep(4)
+                continue
+            cmd = base + ["-o", f"HostKeyAlias={host}", "-p", "443",
+                          "-R", f"80:localhost:{port}"]
+            if target:
+                user = target.split("@")[0]
+                cmd += ["-l", user, ip]
+            else:
+                cmd += [ip]
             proc, url = _open_tunnel(cmd, pattern, log_lines)
             if not url:
+                time.sleep(3)
                 continue
             # Give the tunnel a moment, then verify the panel answers.
             ok = False
