@@ -380,17 +380,33 @@ def _open_tunnel(cmd: list[str], url_re: str, log_lines: list[str],
 
 
 def _resolve(host: str) -> str | None:
-    """Resolve a hostname, falling back to DNS-over-HTTPS when system DNS fails."""
+    """Resolve a hostname, falling back to nslookup and DNS-over-HTTPS by IP."""
     try:
         infos = socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP)
         if infos:
             return infos[0][4][0]
     except Exception:  # noqa: BLE001
         pass
-    for url in (f"https://dns.google/resolve?name={host}&type=A",
-                f"https://cloudflare-dns.com/dns-query?name={host}&type=A"):
+    # 1) nslookup against public resolvers (works even when Windows DNS is broken)
+    for server in ("8.8.8.8", "1.1.1.1", "9.9.9.9"):
         try:
-            req = urllib.request.Request(url, headers={"Accept": "application/dns-json"})
+            out = subprocess.run(["nslookup", host, server], capture_output=True,
+                                 text=True, timeout=10).stdout
+            for line in out.splitlines():
+                line = line.strip()
+                if line.lower().startswith("address") or line.lower().startswith("addresses"):
+                    val = line.split(":", 1)[-1].strip().split(",")[0].strip()
+                    if val and val.count(".") == 3 and not val.startswith(server):
+                        return val
+        except Exception:  # noqa: BLE001
+            continue
+    # 2) DNS-over-HTTPS to an IP literal (no DNS needed)
+    for url, hdr in ((f"https://1.1.1.1/dns-query?name={host}&type=A",
+                      {"Accept": "application/dns-json", "Host": "cloudflare-dns.com"}),
+                     (f"https://8.8.8.8/resolve?name={host}&type=A",
+                      {"Host": "dns.google"})):
+        try:
+            req = urllib.request.Request(url, headers=hdr)
             with urllib.request.urlopen(req, timeout=8) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
             for ans in data.get("Answer") or []:
