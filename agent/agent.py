@@ -336,6 +336,18 @@ _TUNNEL_PROCS: list = []
 
 def _probe(url: str, timeout: float = 10.0) -> bool:
     """Return True if the public live panel answers GET /api/state with 200."""
+    orig = socket.getaddrinfo
+
+    def patched(host, port, *args, **kwargs):  # noqa: ANN001, ANN002
+        try:
+            return orig(host, port, *args, **kwargs)
+        except Exception:  # noqa: BLE001
+            ip = _resolve(host)
+            if not ip:
+                raise
+            return orig(ip, port, *args, **kwargs)
+
+    socket.getaddrinfo = patched
     try:
         req = urllib.request.Request(url.rstrip("/") + "/api/state",
                                      headers={"User-Agent": "fpga-sim-agent"})
@@ -343,6 +355,8 @@ def _probe(url: str, timeout: float = 10.0) -> bool:
             return resp.status == 200
     except Exception:  # noqa: BLE001
         return False
+    finally:
+        socket.getaddrinfo = orig
 
 
 def _open_tunnel(cmd: list[str], url_re: str, log_lines: list[str],
