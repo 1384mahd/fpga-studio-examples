@@ -13,7 +13,7 @@
   "created_at": "2026-12-29T16:31:41Z",
   "status": "running",
   "notified": false,
-  "notified_start": false,
+  "notified_start": true,
   "started_at": "2026-12-29T16:32:56Z",
   "live_url_checked": true,
   "live_url": "https://8b8ea9dc50b0136c-151-232-206-113.serveousercontent.com"
