@@ -11,8 +11,9 @@
   ],
   "live_view": true,
   "created_at": "2026-12-29T14:20:49Z",
-  "status": "running",
+  "status": "cancelled",
   "notified": false,
   "notified_start": true,
-  "started_at": "2026-12-29T14:21:46Z"
+  "started_at": "2026-12-29T14:21:46Z",
+  "cancelled_at": "2026-12-29T14:29:57Z"
 }
