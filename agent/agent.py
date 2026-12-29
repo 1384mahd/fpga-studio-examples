@@ -220,30 +220,163 @@ def build_widgets(fx, report: dict) -> list[dict]:
 # ---------------------------------------------------------------------------
 # Waveform SVG
 # ---------------------------------------------------------------------------
-def waveform_svg(trace: dict, time_ns: float, width: int = 900) -> str:
+def _vcd_signal_rows(vcd_text: str):
+    """Parse a VCD into [(short_name, [(time_in_vcd_units, value), ...])] in file order."""
+    timescale_ps = 1000.0
+    m = re.search(r"\$timescale\s+([^$]+?)\s*\$end", vcd_text, re.S)
+    if m:
+        body = m.group(1).strip().lower().replace(" ", "")
+        mm = re.match(r"(\d+)(s|ms|us|ns|ps|fs)", body)
+        if mm:
+            mult = {"s": 1e12, "ms": 1e9, "us": 1e6, "ns": 1e3, "ps": 1.0, "fs": 1e-3}[mm.group(2)]
+            timescale_ps = float(mm.group(1)) * mult
+    ids = {}
     rows = []
-    names = [n for n in trace if trace[n]]
-    if not names:
-        return "<svg xmlns='http://www.w3.org/2000/svg' width='400' height='40'><text x='10' y='24'>no trace</text></svg>"
-    row_h = 26
-    left = 150
-    plot_w = width - left - 20
-    height = 30 + row_h * len(names)
-    span = max(time_ns, 1.0)
+    order = []
+    scope = []
+    in_defs = True
+    time = 0
+    for raw in vcd_text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if line.startswith("$"):
+            tok = line.split()
+            kw = tok[0]
+            if kw == "$scope" and len(tok) >= 3:
+                scope.append(tok[2])
+            elif kw == "$upscope":
+                if scope:
+                    scope.pop()
+            elif kw == "$var":
+                mm = re.match(r"\$var\s+(\w+)\s+(\d+)\s+(\S+)\s+(\S+)", line)
+                if mm:
+                    width, sid, nm = int(mm.group(2)), mm.group(3), mm.group(4)
+                    if nm.startswith("\\"):
+                        nm = nm[1:]
+                    if sid not in ids:
+                        ids[sid] = len(rows)
+                        rows.append((nm, width, []))
+                        order.append(len(rows) - 1)
+                    else:
+                        rows[ids[sid]] = (rows[ids[sid]][0], rows[ids[sid]][1], rows[ids[sid]][2])
+            elif kw == "$enddefinitions":
+                in_defs = False
+            continue
+        if in_defs:
+            continue
+        if line.startswith("#"):
+            try:
+                time = int(float(line[1:]))
+            except ValueError:
+                pass
+            continue
+        if line[0] in "01xzXZuUwW-":
+            idx = ids.get(line[1:].strip())
+            if idx is not None:
+                rows[idx][2].append((time * timescale_ps, line[0]))
+        elif line[0] in "bBrR" and " " in line:
+            v, sid = line.split(None, 1)
+            idx = ids.get(sid.strip())
+            if idx is not None:
+                rows[idx][2].append((time * timescale_ps, v[1:]))
+    return rows
+
+
+def waveform_svg(vcd_text: str, width: int = 1000) -> str:
+    """Render a clear, readable waveform SVG straight from the VCD file."""
+    rows = _vcd_signal_rows(vcd_text)
+    rows = [r for r in rows if r[2]]
+    if not rows:
+        return ("<svg xmlns='http://www.w3.org/2000/svg' width='420' height='48' "
+                "font-family='monospace' font-size='12'>"
+                "<rect width='100%' height='100%' fill='#0b1220'/>"
+                "<text x='12' y='28' fill='#93c5fd'>no signal activity recorded</text></svg>")
+    # keep the picture readable: at most 16 signals
+    if len(rows) > 16:
+        rows = rows[:16]
+    left, right, top = 132, 18, 34
+    row_h = 34
+    plot_w = width - left - right
+    height = top + row_h * len(rows) + 26
+    t_end = max(ev[-1][0] for _, _, ev in rows) or 1.0
+    t_end = max(t_end, 1.0)
+
+    def x_of(t):
+        return left + plot_w * (min(max(t, 0.0), t_end) / t_end)
+
+    def fmt_time(ps):
+        ns = ps / 1000.0
+        if ns >= 1e9:
+            return f"{ns / 1e9:.3g} s"
+        if ns >= 1e6:
+            return f"{ns / 1e6:.3g} ms"
+        if ns >= 1e3:
+            return f"{ns / 1e3:.3g} us"
+        return f"{ns:.3g} ns"
+
     out = [f"<svg xmlns='http://www.w3.org/2000/svg' width='{width}' height='{height}' "
-           f"font-family='monospace' font-size='11'>",
-           f"<rect width='100%' height='100%' fill='#0b1220'/>"]
-    for i, name in enumerate(names):
-        y = 24 + i * row_h
-        events = trace[name]
-        out.append(f"<text x='6' y='{y + 4}' fill='#93c5fd'>{name[:22]}</text>")
-        prev = None
+           f"font-family='monospace' font-size='12'>",
+           "<rect width='100%' height='100%' fill='#0b1220'/>",
+           f"<text x='12' y='20' fill='#e2e8f0' font-size='13'>Waveforms — {len(rows)} signals, "
+           f"0 … {fmt_time(t_end)}</text>"]
+    # vertical grid lines with time labels
+    for k in range(5):
+        t = t_end * k / 4.0
+        x = x_of(t)
+        out.append(f"<line x1='{x:.1f}' y1='27' x2='{x:.1f}' y2='{height - 20}' "
+                   f"stroke='#1f2a44' stroke-width='1'/>")
+        anchor = "start" if k == 0 else ("end" if k == 4 else "middle")
+        out.append(f"<text x='{x:.1f}' y='{height - 8}' fill='#64748b' font-size='10' "
+                   f"text-anchor='{anchor}'>{fmt_time(t)}</text>")
+    for i, (name, sig_width, events) in enumerate(rows):
+        y_hi = top + i * row_h + 6
+        y_lo = top + i * row_h + row_h - 8
+        y_mid = (y_hi + y_lo) / 2.0
+        label = name if len(name) <= 18 else name[:17] + "…"
+        out.append(f"<text x='8' y='{y_mid + 4:.1f}' fill='#93c5fd'>{label}</text>")
+        out.append(f"<line x1='{left}' y1='{y_lo}' x2='{width - right}' y2='{y_lo}' "
+                   f"stroke='#1f2a44' stroke-width='1'/>")
+        if sig_width > 1:
+            # multi-bit bus: draw value boxes
+            prev_t = 0.0
+            prev_v = None
+            for t, v in events:
+                if prev_v is not None and t > prev_t:
+                    x1, x2 = x_of(prev_t), x_of(t)
+                    out.append(f"<rect x='{x1:.1f}' y='{y_hi + 2}' width='{max(x2 - x1, 1):.1f}' "
+                               f"height='{y_lo - y_hi - 2}' fill='#1e3a5f' stroke='#38bdf8' stroke-width='1'/>")
+                    if x2 - x1 > 24:
+                        out.append(f"<text x='{(x1 + x2) / 2:.1f}' y='{y_mid + 4:.1f}' fill='#e2e8f0' "
+                                   f"font-size='10' text-anchor='middle'>{prev_v}</text>")
+                prev_t, prev_v = t, v
+            if prev_v is not None:
+                x1 = x_of(prev_t)
+                out.append(f"<rect x='{x1:.1f}' y='{y_hi + 2}' width='{max(width - right - x1, 1):.1f}' "
+                           f"height='{y_lo - y_hi - 2}' fill='#1e3a5f' stroke='#38bdf8' stroke-width='1'/>")
+            continue
+        # single-bit: proper step waveform
+        path = []
+        prev_v = None
         prev_t = 0.0
-        for t, val in events:
-            x = left + plot_w * (min(t, span) / span)
-            if prev is not None and val != prev:
-                out.append(f"<line x1='{x:.1f}' y1='{y - 8}' x2='{x:.1f}' y2='{y + 8}' stroke='#f472b6'/>")
-            prev, prev_t = val, t
+        for t, v in events:
+            bit = 1 if str(v) in ("1", "h", "H") else 0
+            x = x_of(t)
+            if prev_v is None:
+                path.append(f"M {x:.1f} {y_hi if bit else y_lo:.1f}")
+                prev_v, prev_t = bit, t
+                continue
+            if bit != prev_v:
+                path.append(f"L {x:.1f} {y_hi if prev_v else y_lo:.1f}")
+                path.append(f"L {x:.1f} {y_hi if bit else y_lo:.1f}")
+                prev_v = bit
+            prev_t = t
+        if prev_v is None:
+            path.append(f"M {left} {y_lo:.1f}")
+            prev_v = 0
+        path.append(f"L {width - right:.1f} {y_hi if prev_v else y_lo:.1f}")
+        out.append(f"<path d='{' '.join(path)}' fill='none' stroke='#34d399' stroke-width='2' "
+                   f"stroke-linejoin='round' stroke-linecap='round'/>")
     out.append("</svg>")
     return "\n".join(out)
 
@@ -324,7 +457,7 @@ def run_job(gh: GitHub, cfg: dict, job: dict, fx) -> dict:
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
         zf.writestr("summary.txt", summary)
         zf.writestr("log.txt", "\n".join(log_lines)[-20000:])
-        zf.writestr("waveform.svg", waveform_svg(trace, panel.time_ns if panel else 0))
+        zf.writestr("waveform.svg", waveform_svg(vcd_bytes.decode("utf-8", "replace") if vcd_bytes else ""))
         if vcd_bytes:
             zf.writestr("simulation.vcd", vcd_bytes)
     return {"success": True, "message": "شبیه‌سازی با موفقیت انجام شد.",
