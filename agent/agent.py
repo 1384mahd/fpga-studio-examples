@@ -24,6 +24,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -362,6 +363,7 @@ def _open_tunnel(cmd: list[str], url_re: str, log_lines: list[str],
         if not line:
             break
         log_lines.append(line.rstrip())
+        print(f"[tunnel] {line.rstrip()}", flush=True)
         m = re.search(url_re, line)
         if m:
             url = m.group(0)
@@ -404,8 +406,10 @@ def start_tunnel(port: int, log_lines: list[str]) -> str | None:
                 time.sleep(3)
             if ok:
                 log_lines.append(f"tunnel: {name} OK {url}")
+                print(f"[tunnel] {name} OK {url}", flush=True)
                 return url
             log_lines.append(f"tunnel: {name} attempt {attempt} did not answer, retrying")
+            print(f"[tunnel] {name} attempt {attempt} did not answer, retrying", flush=True)
             try:
                 proc.terminate()
             except Exception:  # noqa: BLE001
@@ -413,6 +417,7 @@ def start_tunnel(port: int, log_lines: list[str]) -> str | None:
             if proc in _TUNNEL_PROCS:
                 _TUNNEL_PROCS.remove(proc)
     log_lines.append("tunnel: all providers failed")
+    print("[tunnel] all providers failed", flush=True)
     return None
 
 
@@ -658,6 +663,30 @@ def mirror_sync(gh: GitHub) -> None:
         print(f"[agent] mirrored {changed} file(s)")
 
 
+_JOB_THREAD: dict = {"t": None}
+
+
+def _job_worker(gh: GitHub, cfg: dict, job: dict, fx) -> None:
+    """Run one simulation job in the background so the bot keeps answering."""
+    try:
+        result = run_job(gh, cfg, job, fx)
+        result_dir = ROOT / "results" / job["id"]
+        result_dir.mkdir(parents=True, exist_ok=True)
+        result_raw = json.dumps(result, ensure_ascii=False, indent=2).encode("utf-8")
+        _write_local(result_dir / "result.json", result_raw)
+        gh.put_file(f"results/{job['id']}/result.json", result_raw,
+                    f"Result {job['id']}")
+        if result.get("zip"):
+            zp = ROOT / result["zip"]
+            gh.put_file(result["zip"], zp.read_bytes(), f"Result ZIP {job['id']}")
+        update_job(gh, job, status="done" if result.get("success") else "error",
+                   finished_at=result.get("finished_at"),
+                   live_url=result.get("live_url") or job.get("live_url"))
+        print(f"[agent] job {job['id']} -> {result.get('success')}", flush=True)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[agent] job {job['id']} error: {exc}", file=sys.stderr, flush=True)
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default=str(HERE / "config.json"))
@@ -682,24 +711,19 @@ def main(argv=None) -> int:
             print(f"[agent] bot poll error: {exc}", file=sys.stderr)
         try:
             fail_stale_jobs(gh, int(cfg.get("job_timeout_seconds", 1200)))
-            job = next_job(gh)
-            if job:
-                print(f"[agent] job {job['id']} -> running")
-                job = update_job(gh, job, status="running", started_at=now_iso())
-                result = run_job(gh, cfg, job, fx)
-                result_dir = ROOT / "results" / job["id"]
-                result_dir.mkdir(parents=True, exist_ok=True)
-                result_raw = json.dumps(result, ensure_ascii=False, indent=2).encode("utf-8")
-                _write_local(result_dir / "result.json", result_raw)
-                gh.put_file(f"results/{job['id']}/result.json", result_raw,
-                            f"Result {job['id']}")
-                if result.get("zip"):
-                    zp = ROOT / result["zip"]
-                    gh.put_file(result["zip"], zp.read_bytes(), f"Result ZIP {job['id']}")
-                job = update_job(gh, job, status="done" if result.get("success") else "error",
-                                 finished_at=result.get("finished_at"),
-                                 live_url=result.get("live_url") or job.get("live_url"))
-                print(f"[agent] job {job['id']} -> {result.get('success')}")
+            running = _JOB_THREAD.get("t")
+            if running is None or not running.is_alive():
+                job = next_job(gh)
+                if job:
+                    print(f"[agent] job {job['id']} -> running", flush=True)
+                    job = update_job(gh, job, status="running", started_at=now_iso())
+                    if args.once:
+                        _job_worker(gh, cfg, job, fx)
+                    else:
+                        t = threading.Thread(target=_job_worker,
+                                             args=(gh, cfg, job, fx), daemon=True)
+                        _JOB_THREAD["t"] = t
+                        t.start()
         except Exception as exc:  # noqa: BLE001
             print(f"[agent] error: {exc}", file=sys.stderr)
         try:
