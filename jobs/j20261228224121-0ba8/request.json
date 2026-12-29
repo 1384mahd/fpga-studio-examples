@@ -12,7 +12,7 @@
   "live_view": true,
   "created_at": "2026-12-28T22:41:21Z",
   "status": "done",
-  "notified": false,
+  "notified": true,
   "notified_start": false,
   "live_url": "https://indexes-philosophy-immediately-sydney.trycloudflare.com",
   "finished_at": "2026-12-29T07:54:08Z"
