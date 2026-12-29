@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import io
 import json
 import os
@@ -50,6 +51,8 @@ def load_config(path: Path) -> dict:
     cfg.setdefault("job_timeout_seconds", 1200)
     cfg.setdefault("step_ns", 1000.0)
     cfg.setdefault("step_interval", 0.02)
+    cfg.setdefault("bot_poll", True)
+    cfg.setdefault("mirror_seconds", 60)
     return cfg
 
 
@@ -100,6 +103,11 @@ class GitHub:
         if data.get("encoding") == "base64":
             return base64.b64decode(data.get("content") or "")
         return None
+
+    def delete_file(self, path: str, sha: str, message: str):
+        url = f"{self.api}/repos/{self.owner}/{self.repo}/contents/{urllib.parse.quote(path)}"
+        data = json.dumps({"message": message, "sha": sha, "branch": self.branch}).encode("utf-8")
+        self._req("DELETE", url, data=data)
 
     def get_sha(self, path: str) -> str | None:
         code, body = self._req("GET", self.contents_url(path))
@@ -490,6 +498,102 @@ def update_job(gh: GitHub, job: dict, **fields):
     return job
 
 
+# ---------------------------------------------------------------------------
+# Phase 3: bot long-poll + mirror on the laptop
+# ---------------------------------------------------------------------------
+MIRROR_FILE = HERE / ".mirror.json"
+MIRROR_DIRS = ("examples", "jobs", "results")
+
+
+def _bot_poll_module(gh: GitHub | None = None):
+    """Import scripts/bot_poll.py from the local repo clone (download if missing)."""
+    import importlib.util
+    path = ROOT / "scripts" / "bot_poll.py"
+    if not path.is_file():
+        raw = None
+        if gh is not None:
+            try:
+                raw = gh.get_file("scripts/bot_poll.py")
+            except Exception as exc:  # noqa: BLE001
+                print(f"[agent] cannot download bot_poll.py: {exc}", file=sys.stderr)
+        if raw:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(raw)
+    if not path.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location("bot_poll_local", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)  # type: ignore[union-attr]
+    return mod
+
+
+def local_bot_poll(cfg: dict, long_timeout: int = 25, gh: GitHub | None = None) -> None:
+    """Run the bot poller in-process so replies are instant."""
+    if not cfg.get("bot_poll", True):
+        return
+    env_map = {
+        "bale_token": "BALE_TOKEN",
+        "admin_chat_id": "ADMIN_CHAT_ID",
+        "telegram_token": "TELEGRAM_TOKEN",
+        "telegram_admin_chat_id": "TELEGRAM_ADMIN_CHAT_ID",
+    }
+    for key, env in env_map.items():
+        val = str(cfg.get(key) or "").strip()
+        if val:
+            os.environ[env] = val
+    mod = _bot_poll_module(gh)
+    if mod is None:
+        return
+    for bot in mod.platforms():
+        try:
+            mod.poll(bot, long_timeout)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[agent] bot {bot.name} poll error: {exc}", file=sys.stderr)
+
+
+def _local_files() -> list[Path]:
+    out = []
+    idx = ROOT / "index.json"
+    if idx.is_file():
+        out.append(idx)
+    for name in MIRROR_DIRS:
+        base = ROOT / name
+        if not base.is_dir():
+            continue
+        for p in base.rglob("*"):
+            if p.is_file() and not p.name.startswith("."):
+                out.append(p)
+    return out
+
+
+def mirror_sync(gh: GitHub) -> None:
+    """Push local repo files (index, examples, jobs, results) to GitHub."""
+    try:
+        state = json.loads(MIRROR_FILE.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        state = {}
+    changed = 0
+    for path in _local_files():
+        rel = path.relative_to(ROOT).as_posix()
+        raw = path.read_bytes()
+        digest = hashlib.sha1(raw).hexdigest()
+        if state.get(rel) == digest:
+            continue
+        try:
+            sha = gh.get_sha(rel)
+            gh.put_file(rel, raw, f"Sync {rel}", sha)
+            state[rel] = digest
+            changed += 1
+        except Exception as exc:  # noqa: BLE001
+            print(f"[agent] mirror {rel} failed: {exc}", file=sys.stderr)
+    if changed:
+        try:
+            MIRROR_FILE.write_text(json.dumps(state, indent=1), encoding="utf-8")
+        except Exception:  # noqa: BLE001
+            pass
+        print(f"[agent] mirrored {changed} file(s)")
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default=str(HERE / "config.json"))
@@ -504,6 +608,10 @@ def main(argv=None) -> int:
     fx = load_engine(Path(cfg["app_dir"]) if cfg.get("app_dir") else None)
     print(f"[agent] polling {cfg['owner']}/{cfg['repo']} every {cfg['poll_seconds']}s")
     while True:
+        try:
+            local_bot_poll(cfg, 0 if args.once else 25, gh)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[agent] bot poll error: {exc}", file=sys.stderr)
         try:
             fail_stale_jobs(gh, int(cfg.get("job_timeout_seconds", 1200)))
             job = next_job(gh)
@@ -525,9 +633,13 @@ def main(argv=None) -> int:
                 print(f"[agent] job {job['id']} -> {result.get('success')}")
         except Exception as exc:  # noqa: BLE001
             print(f"[agent] error: {exc}", file=sys.stderr)
+        try:
+            mirror_sync(gh)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[agent] mirror error: {exc}", file=sys.stderr)
         if args.once:
             return 0
-        time.sleep(cfg["poll_seconds"])
+        time.sleep(1)
 
 
 if __name__ == "__main__":
