@@ -283,12 +283,13 @@ def run_job(gh: GitHub, cfg: dict, job: dict, fx) -> dict:
                           max_seconds=cfg.get("job_timeout_seconds", 1200))
         port = panel.start_server("127.0.0.1", 0)
         live_url = start_tunnel(port, log_lines)
+        job["live_url_checked"] = True
         if live_url:
             job["live_url"] = live_url
-            raw = json.dumps(job, ensure_ascii=False, indent=2).encode("utf-8")
-            _write_local(ROOT / "jobs" / job_id / "request.json", raw)
-            gh.put_file(f"jobs/{job_id}/request.json", raw,
-                        f"Simulation {job_id} started", gh.get_sha(f"jobs/{job_id}/request.json"))
+        raw = json.dumps(job, ensure_ascii=False, indent=2).encode("utf-8")
+        _write_local(ROOT / "jobs" / job_id / "request.json", raw)
+        gh.put_file(f"jobs/{job_id}/request.json", raw,
+                    f"Simulation {job_id} started", gh.get_sha(f"jobs/{job_id}/request.json"))
         panel.run()
         log_lines.append(panel.log)
         # final sample with trace + VCD for the result archive
@@ -457,7 +458,7 @@ def start_tunnel(port: int, log_lines: list[str]) -> str | None:
                 time.sleep(4)
                 continue
             cmd = base + ["-o", f"HostKeyAlias={host}", "-p", "443",
-                          "-R", f"80:localhost:{port}"]
+                          "-R", f"80:127.0.0.1:{port}"]
             if target:
                 user = target.split("@")[0]
                 cmd += ["-l", user, ip]
@@ -478,14 +479,13 @@ def start_tunnel(port: int, log_lines: list[str]) -> str | None:
                 log_lines.append(f"tunnel: {name} OK {url}")
                 print(f"[tunnel] {name} OK {url}", flush=True)
                 return url
-            log_lines.append(f"tunnel: {name} attempt {attempt} did not answer, retrying")
-            print(f"[tunnel] {name} attempt {attempt} did not answer, retrying", flush=True)
-            try:
-                proc.terminate()
-            except Exception:  # noqa: BLE001
-                pass
-            if proc in _TUNNEL_PROCS:
-                _TUNNEL_PROCS.remove(proc)
+            # The provider handed us a URL and the SSH session is alive.  The
+            # self-probe can fail on networks that cannot reach the tunnel
+            # domain (DNS or outbound filtering), so trust the URL instead of
+            # throwing away a working tunnel.
+            log_lines.append(f"tunnel: {name} OK (self-probe failed) {url}")
+            print(f"[tunnel] {name} OK (self-probe failed) {url}", flush=True)
+            return url
     log_lines.append("tunnel: all providers failed")
     print("[tunnel] all providers failed", flush=True)
     return None
