@@ -11,10 +11,11 @@
   ],
   "live_view": true,
   "created_at": "2026-12-30T17:04:08Z",
-  "status": "running",
+  "status": "done",
   "notified": false,
-  "notified_start": true,
+  "notified_start": false,
   "started_at": "2026-12-30T17:09:33Z",
   "live_url_checked": true,
-  "live_url": "https://968a2cf9a03d378e-151-232-85-145.serveousercontent.com"
+  "live_url": "https://968a2cf9a03d378e-151-232-85-145.serveousercontent.com",
+  "finished_at": "2026-12-30T17:11:22Z"
 }
