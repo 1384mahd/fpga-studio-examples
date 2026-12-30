@@ -14,5 +14,7 @@
   "status": "running",
   "notified": false,
   "notified_start": false,
-  "started_at": "2026-12-30T17:32:59Z"
+  "started_at": "2026-12-30T17:32:59Z",
+  "live_url_checked": true,
+  "live_url": "https://c9915e290e6c7a84-151-232-85-145.serveousercontent.com"
 }
