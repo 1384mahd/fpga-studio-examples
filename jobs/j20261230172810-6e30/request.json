@@ -12,7 +12,7 @@
   "live_view": true,
   "created_at": "2026-12-30T17:28:10Z",
   "status": "done",
-  "notified": false,
+  "notified": true,
   "notified_start": false,
   "started_at": "2026-12-30T17:51:15Z",
   "live_url_checked": true,
